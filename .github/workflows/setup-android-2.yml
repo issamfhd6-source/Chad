@@ -420,7 +420,7 @@ jobs:
               }
           }
 
-          fun encodeFramesToMp4(
+           fun encodeFramesToMp4(
               frames: List<Bitmap>,
               outFile: File,
               fps: Int = 15,
@@ -434,4 +434,167 @@ jobs:
                   val first = frames.first()
                   val maxSide = 480
                   val scale = minOf(maxSide.toFloat() / first.width, maxSide.toFloat() / first.height, 1f)
-        
+                  var width = (first.width * scale).toInt().coerceAtLeast(2)
+                  var height = (first.height * scale).toInt().coerceAtLeast(2)
+                  width -= width % 2
+                  height -= height % 2
+                  if (width < 2 || height < 2) return null
+
+                  val scaledFrames = frames.map { bmp ->
+                      if (bmp.width == width && bmp.height == height) bmp
+                      else Bitmap.createScaledBitmap(bmp, width, height, true)
+                  }
+
+                  val encoder = MediaCodec.createEncoderByType("video/avc")
+                  codec = encoder
+
+                  val caps = encoder.codecInfo.getCapabilitiesForType("video/avc")
+                  val colorFormats = caps.colorFormats.toList()
+                  val colorFormat = when {
+                      colorFormats.contains(MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Planar) ->
+                          MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Planar
+                      colorFormats.contains(MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420SemiPlanar) ->
+                          MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420SemiPlanar
+                      else -> MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible
+                  }
+
+                  val format = MediaFormat.createVideoFormat("video/avc", width, height).apply {
+                      setInteger(MediaFormat.KEY_COLOR_FORMAT, colorFormat)
+                      setInteger(MediaFormat.KEY_BIT_RATE, 1_500_000)
+                      setInteger(MediaFormat.KEY_FRAME_RATE, fps)
+                      setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+                  }
+
+                  encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                  val mux = MediaMuxer(outFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+                  muxer = mux
+                  encoder.start()
+
+                  val bufferInfo = MediaCodec.BufferInfo()
+                  var trackIndex = -1
+                  var muxerStarted = false
+                  val yuvSize = width * height * 3 / 2
+                  val totalFrames = scaledFrames.size * fps * secondsPerFrame
+                  var frameIndex = 0
+
+                  fun drainAvailable() {
+                      while (true) {
+                          val outIndex = encoder.dequeueOutputBuffer(bufferInfo, 0)
+                          if (outIndex == MediaCodec.INFO_TRY_AGAIN_LATER) {
+                              return
+                          } else if (outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                              if (!muxerStarted) {
+                                  trackIndex = mux.addTrack(encoder.outputFormat)
+                                  mux.start()
+                                  muxerStarted = true
+                              }
+                          } else if (outIndex >= 0) {
+                              val outBuf = encoder.getOutputBuffer(outIndex)
+                              if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0) {
+                                  bufferInfo.size = 0
+                              }
+                              if (bufferInfo.size > 0 && outBuf != null && muxerStarted) {
+                                  outBuf.position(bufferInfo.offset)
+                                  outBuf.limit(bufferInfo.offset + bufferInfo.size)
+                                  mux.writeSampleData(trackIndex, outBuf, bufferInfo)
+                              }
+                              encoder.releaseOutputBuffer(outIndex, false)
+                          } else {
+                              return
+                          }
+                      }
+                  }
+
+                  while (frameIndex < totalFrames) {
+                      val bmp = scaledFrames[frameIndex / (fps * secondsPerFrame)]
+                      var inIndex = encoder.dequeueInputBuffer(10000)
+                      while (inIndex < 0) {
+                          drainAvailable()
+                          inIndex = encoder.dequeueInputBuffer(10000)
+                      }
+
+                      val ptsUs = (frameIndex.toLong() * 1_000_000L) / fps
+
+                      if (colorFormat == MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible) {
+                          val image = encoder.getInputImage(inIndex)
+                          if (image != null) {
+                              fillImageYuv(image, bmp, width, height)
+                          } else {
+                              val buf = encoder.getInputBuffer(inIndex)!!
+                              buf.clear()
+                              fillPlanarYuv(buf, bmp, width, height)
+                          }
+                      } else {
+                          val buf = encoder.getInputBuffer(inIndex)!!
+                          buf.clear()
+                          if (colorFormat == MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Planar) {
+                              fillPlanarYuv(buf, bmp, width, height)
+                          } else {
+                              fillSemiPlanarYuv(buf, bmp, width, height)
+                          }
+                      }
+
+                      encoder.queueInputBuffer(inIndex, 0, yuvSize, ptsUs, 0)
+                      frameIndex++
+                      drainAvailable()
+                  }
+
+                  var inIndex = encoder.dequeueInputBuffer(10000)
+                  while (inIndex < 0) {
+                      drainAvailable()
+                      inIndex = encoder.dequeueInputBuffer(10000)
+                  }
+                  val eosPts = (totalFrames.toLong() * 1_000_000L) / fps
+                  encoder.queueInputBuffer(inIndex, 0, 0, eosPts, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+
+                  var done = false
+                  while (!done) {
+                      val outIndex = encoder.dequeueOutputBuffer(bufferInfo, 10000)
+                      if (outIndex == MediaCodec.INFO_TRY_AGAIN_LATER) {
+                          continue
+                      } else if (outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                          if (!muxerStarted) {
+                              trackIndex = mux.addTrack(encoder.outputFormat)
+                              mux.start()
+                              muxerStarted = true
+                          }
+                      } else if (outIndex >= 0) {
+                          val outBuf = encoder.getOutputBuffer(outIndex)
+                          if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0) {
+                              bufferInfo.size = 0
+                          }
+                          if (bufferInfo.size > 0 && outBuf != null && muxerStarted) {
+                              outBuf.position(bufferInfo.offset)
+                              outBuf.limit(bufferInfo.offset + bufferInfo.size)
+                              mux.writeSampleData(trackIndex, outBuf, bufferInfo)
+                          }
+                          encoder.releaseOutputBuffer(outIndex, false)
+                          if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) done = true
+                      }
+                  }
+
+                  encoder.stop()
+                  encoder.release()
+                  codec = null
+                  if (muxerStarted) mux.stop()
+                  mux.release()
+                  muxer = null
+                  outFile
+              } catch (e: Exception) {
+                  try { codec?.stop() } catch (ex: Exception) {}
+                  try { codec?.release() } catch (ex: Exception) {}
+                  try { muxer?.stop() } catch (ex: Exception) {}
+                  try { muxer?.release() } catch (ex: Exception) {}
+                  try { if (outFile.exists()) outFile.delete() } catch (ex: Exception) {}
+                  null
+              }
+          }
+          EOF_VIDEOENC
+
+      - name: Commit files
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add app/
+          git commit -m "chore: setup android v0.2.0 part 2 [skip ci]" || true
+          git push origin HEAD:${{ github.ref_name }}
