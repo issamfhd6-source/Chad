@@ -1,0 +1,76 @@
+name: Fix Workers AI Models (setup-android-6)
+on: workflow_dispatch
+permissions:
+  contents: write
+jobs:
+  fix:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Replace viaWorkersAI
+        run: |
+          cat > /tmp/new.js <<'EOF_JS'
+          const CF_MODELS = [
+            "@cf/meta/llama-4-scout-17b-16e-instruct",
+            "@cf/zai-org/glm-4.7-flash",
+            "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
+          ];
+
+          function cfText(r) {
+            if (!r) return "";
+            if (typeof r === "string") return r;
+            if (r.response) return r.response;
+            if (r.choices && r.choices[0] && r.choices[0].message) return r.choices[0].message.content || "";
+            return "";
+          }
+
+          async function viaWorkersAI(env, messages) {
+            if (!env.AI) throw new Error("no AI binding");
+            const models = env.CF_MODEL ? [env.CF_MODEL].concat(CF_MODELS) : CF_MODELS;
+            const errs = [];
+            for (const m of models) {
+              try {
+                const r = await env.AI.run(m, { messages, max_tokens: 1500 });
+                const c = cfText(r);
+                if (!c) throw new Error("empty");
+                return { provider: "cloudflare-ai:" + m, content: c };
+              } catch (e) {
+                errs.push(m.split("/").pop() + ": " + String(e.message).slice(0, 80));
+              }
+            }
+            throw new Error(errs.join(" ; "));
+          }
+
+          EOF_JS
+          python3 - <<'EOF_PY'
+          p = "worker/agents.js"
+          s = open(p, encoding="utf-8").read()
+          a = s.index("async function viaWorkersAI")
+          b = s.index("async function viaPollinations")
+          new = open("/tmp/new.js", encoding="utf-8").read()
+          open(p, "w", encoding="utf-8").write(s[:a] + new + s[b:])
+          EOF_PY
+          grep -n "function\|CF_MODELS" worker/agents.js
+
+      - name: Commit
+        run: |
+          git config user.name "chad-bot"
+          git config user.email "bot@users.noreply.github.com"
+          git add worker
+          git commit -m "Workers AI: current model chain" || echo "nothing to commit"
+          git pull --rebase --autostash origin main
+          git push origin HEAD:main
+
+      - name: Deploy
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+
+      - name: Smoke test
+        run: |
+          sleep 8
+          U=https://chad-brain.issamfhd6.workers.dev
+          curl -s -X POST $U/api/agent -H "Content-Type: application/json" \
+            -d '{"prompt":"اشرح لي في سطرين ما هو ViewModel"}'; echo
