@@ -1,0 +1,387 @@
+name: Deploy CHAD Brain Worker
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'wrangler.toml'
+      - 'worker/**'
+      - '.github/workflows/deploy-worker.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # ═══════════════════════════════════════════════════════
+      # [1] إنشاء wrangler.toml + worker/utils.js
+      # ═══════════════════════════════════════════════════════
+      - name: Generate config and utils
+        run: |
+          mkdir -p worker
+
+          cat > wrangler.toml <<'EOF_WRANGLER'
+          name = "chad-brain"
+          main = "worker/index.js"
+          compatibility_date = "2024-09-01"
+          EOF_WRANGLER
+
+          cat > worker/utils.js <<'EOF_UTILS'
+          export const cors = {
+            "Access-Control-Allow-Origin": "*",
+            "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+            "Access-Control-Allow-Headers": "Content-Type, Accept",
+          };
+
+          export const json = (obj, status = 200) =>
+            new Response(JSON.stringify(obj), {
+              status,
+              headers: { ...cors, "Content-Type": "application/json; charset=utf-8" },
+            });
+
+          export async function pollinationsChat(messages, model = "openai", extra = {}) {
+            try {
+              const resp = await fetch("https://text.pollinations.ai/openai", {
+                method: "POST",
+                headers: { "Content-Type": "application/json", Accept: "application/json" },
+                body: JSON.stringify({ model, messages, ...extra }),
+              });
+              const text = await resp.text();
+              if (!resp.ok) return { ok: false, status: resp.status, error: text.slice(0, 500) };
+              try { return { ok: true, data: JSON.parse(text) }; }
+              catch (e) { return { ok: true, data: { raw: text } }; }
+            } catch (e) { return { ok: false, error: String(e) }; }
+          }
+
+          export function extractText(data) {
+            if (!data) return "";
+            const c = data?.choices?.[0]?.message?.content ?? null;
+            if (typeof c === "string") return c;
+            if (Array.isArray(c)) return c.map((x) => x.text || "").join("\n");
+            return data.raw || data.content || "";
+          }
+
+          export function buildImageUrl(prompt, seed, width = 1024, height = 1024, model = "flux") {
+            const params = new URLSearchParams({
+              width: String(width), height: String(height), nologo: "true",
+              seed: String(seed), model, referrer: "chadavs",
+            });
+            return "https://image.pollinations.ai/prompt/" + encodeURIComponent(prompt) + "?" + params.toString();
+          }
+
+          export function base64ToBytes(b64) {
+            const bin = atob(b64);
+            const bytes = new Uint8Array(bin.length);
+            for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+            return bytes;
+          }
+          EOF_UTILS
+
+      # ═══════════════════════════════════════════════════════
+      # [2] إنشاء worker/text.js (النص والبرمجة)
+      # ═══════════════════════════════════════════════════════
+      - name: Generate text handler
+        run: |
+          cat > worker/text.js <<'EOF_TEXT'
+          import { pollinationsChat, extractText, json } from "./utils.js";
+
+          export async function handleText(task, prompt) {
+            if (!prompt) return json({ success: false, error: "الطلب فارغ" }, 400);
+
+            const system = task === "code"
+              ? "أنت مهندس برمجيات خبير في Android (Kotlin، Compose، Room، الواجهات). أجب بالعربية وبكود كامل نظيف مع اسم الملف والتبعيات، دون حشو."
+              : "أنت مساعد ذكي عربي مختصر ودقيق. أجب بالعربية الواضحة.";
+
+            const r = await pollinationsChat([
+              { role: "system", content: system },
+              { role: "user", content: prompt },
+            ], "openai");
+
+            let content = r.ok ? extractText(r.data) : "";
+            let provider = "pollinations-openai";
+
+            if (!content) {
+              provider = "pollinations-get";
+              try {
+                const full = system + "\n\n" + prompt;
+                const resp = await fetch("https://text.pollinations.ai/" + encodeURIComponent(full) + "?model=openai");
+                if (resp.ok) content = await resp.text();
+              } catch (e) {}
+            }
+
+            if (!content) return json({ success: false, error: "تعذر الحصول على رد من المزود المجاني" }, 502);
+            return json({ success: true, provider, task, content });
+          }
+          EOF_TEXT
+
+      # ═══════════════════════════════════════════════════════
+      # [3] إنشاء worker/image.js (الصور: توليد/تحليل/تعديل)
+      # ═══════════════════════════════════════════════════════
+      - name: Generate image handler
+        run: |
+          cat > worker/image.js <<'EOF_IMAGE'
+          import { pollinationsChat, extractText, buildImageUrl, base64ToBytes, json } from "./utils.js";
+
+          export async function handleImageGen(prompt) {
+            if (!prompt) return json({ success: false, error: "اكتب وصف الصورة أولًا" }, 400);
+            const url = buildImageUrl(prompt, Math.floor(Math.random() * 1e9));
+            return json({ success: true, provider: "pollinations-image", task: "image",
+              content: "تم توليد رابط الصورة.", imageUrl: url });
+          }
+
+          export async function handleImageAnalyze(prompt, imageBase64, imageMime, env) {
+            if (!imageBase64) return json({ success: false, error: "ارفع صورة أولًا" }, 400);
+            const q = prompt || "صف الصورة بالتفصيل واستخرج العناصر والنص إن وجد.";
+            const dataUri = `data:${imageMime};base64,${imageBase64}`;
+
+            const r = await pollinationsChat([{
+              role: "user",
+              content: [
+                { type: "text", text: q },
+                { type: "image_url", image_url: { url: dataUri } },
+              ],
+            }], "openai");
+
+            let content = r.ok ? extractText(r.data) : "";
+            let provider = "pollinations-vision";
+
+            if (!content && env?.AI) {
+              try {
+                const bytes = base64ToBytes(imageBase64);
+                const aiResp = await env.AI.run("@cf/llava-hf/llava-1.5-7b-hf", {
+                  image: Array.from(bytes.slice(0, 512 * 1024)), prompt: q,
+                });
+                content = aiResp?.description || aiResp?.response || JSON.stringify(aiResp);
+                provider = "cloudflare-llava";
+              } catch (e) {}
+            }
+
+            if (!content) return json({ success: false, error: "تعذر تحليل الصورة. جرّب صورة أصغر أو أعد المحاولة." }, 502);
+            return json({ success: true, provider, task: "image_analyze", content });
+          }
+
+          export async function handleImageEdit(prompt, imageBase64, imageMime) {
+            if (!imageBase64) return json({ success: false, error: "ارفع صورة أولًا" }, 400);
+            if (!prompt) return json({ success: false, error: "اكتب التعديل المطلوب" }, 400);
+            const dataUri = `data:${imageMime};base64,${imageBase64}`;
+            const ask = `حلل الصورة ثم اكتب وصفًا إنجليزيًا دقيقًا ومختصرًا (Prompt) لتوليد صورة جديدة تعكس هذا التعديل: "${prompt}". أخرج الوصف الإنجليزي فقط بدون شرح.`;
+
+            const r = await pollinationsChat([{
+              role: "user",
+              content: [
+                { type: "text", text: ask },
+                { type: "image_url", image_url: { url: dataUri } },
+              ],
+            }], "openai");
+
+            let genPrompt = r.ok ? extractText(r.data).trim() : "";
+            genPrompt = genPrompt.replace(/^["']|["']$/g, "").replace(/\n+/g, " ").slice(0, 800);
+            if (!genPrompt) genPrompt = "Edited version: " + prompt;
+            const url = buildImageUrl(genPrompt, Math.floor(Math.random() * 1e9));
+            return json({ success: true, provider: "pollinations-vision+image", task: "image_edit",
+              content: "تم إنشاء وصف التعديل وتوليد الصورة.\n" + genPrompt, imageUrl: url, editPrompt: genPrompt });
+          }
+          EOF_IMAGE
+
+      # ═══════════════════════════════════════════════════════
+      # [4] إنشاء worker/audio.js (الصوت: TTS + STT)
+      # ═══════════════════════════════════════════════════════
+      - name: Generate audio handler
+        run: |
+          cat > worker/audio.js <<'EOF_AUDIO'
+          import { pollinationsChat, extractText, base64ToBytes, json } from "./utils.js";
+
+          export async function handleAudioTts(prompt, voice, env) {
+            if (!prompt) return json({ success: false, error: "اكتب النص المراد تحويله إلى صوت" }, 400);
+
+            const r = await pollinationsChat([
+              { role: "system", content: "أنت محرك تحويل نص إلى كلام. انطق النص التالي حرفيًا بوضوح وبصوت طبيعي." },
+              { role: "user", content: prompt },
+            ], "openai-audio", { modalities: ["text", "audio"], audio: { voice, format: "mp3" } });
+
+            let audioBase64 = "";
+            let content = "";
+            let provider = "pollinations-audio";
+
+            if (r.ok) {
+              const msg = r.data?.choices?.[0]?.message;
+              audioBase64 = msg?.audio?.data || r.data?.choices?.[0]?.audio?.data || r.data?.audio?.data || "";
+              content = extractText(r.data) || msg?.audio?.transcript || "";
+            }
+            if (audioBase64.startsWith("data:")) audioBase64 = audioBase64.split(",")[1] || "";
+
+            if (!audioBase64 && env?.AI) {
+              try {
+                const aiResp = await env.AI.run("@cf/myshell-ai/melotts", { prompt, lang: "ar" });
+                if (aiResp?.audio) { audioBase64 = aiResp.audio; provider = "cloudflare-melotts"; content = "تم توليد الصوت."; }
+              } catch (e) {}
+            }
+
+            if (!audioBase64) return json({ success: false, error: "تعذر توليد الصوت المجاني حاليًا. جرّب نصًا أقصر أو أعد المحاولة.", raw: content }, 502);
+            return json({ success: true, provider, task: "audio_tts", content: content || "تم توليد الصوت بنجاح.", audioBase64, audioMime: "audio/mpeg" });
+          }
+
+          export async function handleAudioStt(prompt, audioBase64, audioFormat, env) {
+            if (!audioBase64) return json({ success: false, error: "ارفع ملف صوتي أولًا" }, 400);
+            const q = prompt || "حوّل الصوت التالي إلى نص مكتوب بدقة، واكتب النص فقط.";
+            const fmt = (audioFormat || "mp3").toLowerCase();
+            const inputFmt = fmt === "wav" ? "wav" : "mp3";
+
+            const r = await pollinationsChat([{
+              role: "user",
+              content: [
+                { type: "text", text: q },
+                { type: "input_audio", input_audio: { data: audioBase64, format: inputFmt } },
+              ],
+            }], "openai-audio", { modalities: ["text"] });
+
+            let content = r.ok ? extractText(r.data) : "";
+            let provider = "pollinations-audio-stt";
+
+            if (!content && env?.AI) {
+              try {
+                const bytes = base64ToBytes(audioBase64);
+                const aiResp = await env.AI.run("@cf/openai/whisper", { audio: Array.from(bytes) });
+                content = aiResp?.text || "";
+                provider = "cloudflare-whisper";
+              } catch (e) {}
+            }
+
+            if (!content) return json({ success: false, error: "تعذر تفريغ الصوت. استخدم MP3/WAV قصيرًا أو فعّل Workers AI." }, 502);
+            return json({ success: true, provider, task: "audio_stt", content });
+          }
+          EOF_AUDIO
+
+      # ═══════════════════════════════════════════════════════
+      # [5] إنشاء worker/video.js (الفيديو: توليد + تحليل)
+      # ═══════════════════════════════════════════════════════
+      - name: Generate video handler
+        run: |
+          cat > worker/video.js <<'EOF_VIDEO'
+          import { buildImageUrl, json } from "./utils.js";
+          import { handleImageAnalyze } from "./image.js";
+
+          export async function handleVideoGen(prompt) {
+            if (!prompt) return json({ success: false, error: "اكتب وصف الفيديو أولًا" }, 400);
+            const scenes = [
+              "wide establishing shot, cinematic lighting, " + prompt,
+              "medium shot with movement, cinematic, " + prompt,
+              "close-up detail, dramatic angle, " + prompt,
+              "final dramatic shot, cinematic composition, " + prompt,
+            ];
+            const baseSeed = Math.floor(Math.random() * 1e9);
+            const frames = scenes.map((p, i) => ({
+              index: i, prompt: p, url: buildImageUrl(p, baseSeed + i, 1024, 576),
+            }));
+            return json({
+              success: true, provider: "pollinations-image-storyboard", task: "video",
+              content: "تم توليد لوحة مشاهد (Storyboard) من 4 إطارات. سيقوم التطبيق بدمجها في فيديو MP4 قصير.",
+              frames, fps: 15, secondsPerFrame: 1,
+              note: "الفيديو الناتج 4 ثوانٍ بدقة 480p لتوفير الموارد.",
+            });
+          }
+
+          export async function handleVideoAnalyze(prompt, imageBase64, imageMime, videoMeta, env) {
+            if (!imageBase64) return json({ success: false, error: "لم يتم استخراج إطار من الفيديو" }, 400);
+            const q = (prompt || "حلل هذا الفيديو بناءً على الإطار الممثل له.") + "\nمعلومات الفيديو: " + (videoMeta || "غير متاحة");
+            return await handleImageAnalyze(q, imageBase64, imageMime, env);
+          }
+          EOF_VIDEO
+
+      # ═══════════════════════════════════════════════════════
+      # [6] إنشاء worker/index.js (الموجّه الرئيسي)
+      # ═══════════════════════════════════════════════════════
+      - name: Generate main router
+        run: |
+          cat > worker/index.js <<'EOF_INDEX'
+          import { cors, json } from "./utils.js";
+          import { handleText } from "./text.js";
+          import { handleImageGen, handleImageAnalyze, handleImageEdit } from "./image.js";
+          import { handleAudioTts, handleAudioStt } from "./audio.js";
+          import { handleVideoGen, handleVideoAnalyze } from "./video.js";
+
+          export default {
+            async fetch(request, env, ctx) {
+              if (request.method === "OPTIONS") return new Response(null, { headers: cors });
+              const url = new URL(request.url);
+
+              if (url.pathname === "/api/health") {
+                return json({
+                  status: "ok", service: "CHAD A.V.S Brain", version: "0.2.0",
+                  capabilities: ["text", "code", "image", "image_analyze", "image_edit", "audio_tts", "audio_stt", "video", "video_analyze"],
+                });
+              }
+
+              if (url.pathname !== "/api/chat" || request.method !== "POST") {
+                return json({ success: false, error: "المسار غير موجود. استخدم POST /api/chat" }, 404);
+              }
+
+              let body;
+              try { body = await request.json(); }
+              catch (e) { return json({ success: false, error: "JSON غير صالح" }, 400); }
+
+              const task = (body.task || body.mode || "text").toString();
+              const prompt = (body.prompt || "").toString().trim();
+              const imageBase64 = (body.imageBase64 || "").toString();
+              const imageMime = (body.imageMime || "image/jpeg").toString();
+              const audioBase64 = (body.audioBase64 || "").toString();
+              const audioFormat = (body.audioFormat || "mp3").toString();
+              const voice = (body.voice || "alloy").toString();
+              const videoMeta = (body.videoMeta || "").toString();
+
+              try {
+                switch (task) {
+                  case "text":
+                  case "code":
+                    return await handleText(task, prompt);
+                  case "image":
+                    return await handleImageGen(prompt);
+                  case "image_analyze":
+                    return await handleImageAnalyze(prompt, imageBase64, imageMime, env);
+                  case "image_edit":
+                    return await handleImageEdit(prompt, imageBase64, imageMime);
+                  case "audio_tts":
+                    return await handleAudioTts(prompt, voice, env);
+                  case "audio_stt":
+                    return await handleAudioStt(prompt, audioBase64, audioFormat, env);
+                  case "video":
+                    return await handleVideoGen(prompt);
+                  case "video_analyze":
+                    return await handleVideoAnalyze(prompt, imageBase64, imageMime, videoMeta, env);
+                  default:
+                    return json({ success: false, error: "نوع المهمة غير مدعوم: " + task }, 400);
+                }
+              } catch (err) {
+                return json({ success: false, error: String(err) }, 500);
+              }
+            },
+          };
+          EOF_INDEX
+
+      # ═══════════════════════════════════════════════════════
+      # [7] حفظ الملفات المولّدة في المستودع تلقائيًا
+      # ═══════════════════════════════════════════════════════
+      - name: Commit generated worker files
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add wrangler.toml worker/
+          if ! git diff --cached --quiet; then
+            git commit -m "chore: sync worker files [skip ci]"
+            git push origin HEAD:${{ github.ref_name }}
+          fi
+
+      # ═══════════════════════════════════════════════════════
+      # [8] النشر إلى Cloudflare Workers باسم chad-brain
+      # ═══════════════════════════════════════════════════════
+      - name: Deploy to Cloudflare
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: deploy
