@@ -17,11 +17,35 @@ function route(p) {
   return "ANDROID_ARCHITECT";
 }
 
+const CF_MODELS = [
+  "@cf/meta/llama-4-scout-17b-16e-instruct",
+  "@cf/zai-org/glm-4.7-flash",
+  "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
+];
+
+function cfText(r) {
+  if (!r) return "";
+  if (typeof r === "string") return r;
+  if (r.response) return r.response;
+  if (r.choices && r.choices[0] && r.choices[0].message) return r.choices[0].message.content || "";
+  return "";
+}
+
 async function viaWorkersAI(env, messages) {
   if (!env.AI) throw new Error("no AI binding");
-  const r = await env.AI.run("@cf/meta/llama-3.1-8b-instruct", { messages, max_tokens: 1500 });
-  if (!r || !r.response) throw new Error("empty");
-  return { provider: "cloudflare-ai", content: r.response };
+  const models = env.CF_MODEL ? [env.CF_MODEL].concat(CF_MODELS) : CF_MODELS;
+  const errs = [];
+  for (const m of models) {
+    try {
+      const r = await env.AI.run(m, { messages, max_tokens: 1500 });
+      const c = cfText(r);
+      if (!c) throw new Error("empty");
+      return { provider: "cloudflare-ai:" + m, content: c };
+    } catch (e) {
+      errs.push(m.split("/").pop() + ": " + String(e.message).slice(0, 80));
+    }
+  }
+  throw new Error(errs.join(" ; "));
 }
 
 async function viaPollinations(messages) {
