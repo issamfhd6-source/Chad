@@ -17,27 +17,38 @@ function route(p) {
   return "ANDROID_ARCHITECT";
 }
 
-async function callLLM(env, messages) {
+async function viaWorkersAI(env, messages) {
+  if (!env.AI) throw new Error("no AI binding");
+  const r = await env.AI.run("@cf/meta/llama-3.1-8b-instruct", { messages, max_tokens: 1500 });
+  if (!r || !r.response) throw new Error("empty");
+  return { provider: "cloudflare-ai", content: r.response };
+}
+
+async function viaPollinations(messages) {
+  const ctl = new AbortController();
+  const t = setTimeout(() => ctl.abort(), 30000);
   try {
-    const ctl = new AbortController();
-    const t = setTimeout(() => ctl.abort(), 45000);
     const r = await fetch("https://text.pollinations.ai/openai", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ model: "openai", messages }),
       signal: ctl.signal
     });
-    clearTimeout(t);
     if (!r.ok) throw new Error("HTTP " + r.status);
     const j = await r.json();
     const c = j.choices[0].message.content;
     if (!c) throw new Error("empty");
     return { provider: "pollinations", content: c };
-  } catch (e1) {
-    if (!env.AI) throw new Error("pollinations: " + e1.message);
-    const r = await env.AI.run("@cf/meta/llama-3.1-8b-instruct", { messages });
-    return { provider: "cloudflare-ai", content: r.response };
+  } finally {
+    clearTimeout(t);
   }
+}
+
+async function callLLM(env, messages) {
+  const errs = [];
+  try { return await viaWorkersAI(env, messages); } catch (e) { errs.push("cf: " + e.message); }
+  try { return await viaPollinations(messages); } catch (e) { errs.push("pollinations: " + e.message); }
+  throw new Error(errs.join(" | "));
 }
 
 export async function handleAgent(body, env) {
