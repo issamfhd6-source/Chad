@@ -130,7 +130,7 @@ jobs:
           cat > app/src/main/res/values/strings.xml <<'EOF'
           <?xml version="1.0" encoding="utf-8"?>
           <resources>
-              <string name="app_name">CHAD</string>
+             <string name="app_name">CHAD A.V.S</string>
           </resources>
           EOF
 
