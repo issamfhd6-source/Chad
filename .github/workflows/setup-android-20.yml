@@ -166,6 +166,8 @@ jobs:
               print("entry: patched")
           EOF_PY
           node --check worker/entry.js || true
+          echo "--- keystore lines in the worker code:"
+          grep -n "keystore" worker/entry.js worker/guard.js
 
       - name: Write build workflow template for generated projects
         run: |
@@ -302,12 +304,6 @@ jobs:
           git pull --rebase --autostash origin main
           git push origin HEAD:main
 
-      - name: Deploy
-        uses: cloudflare/wrangler-action@v3
-        with:
-          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -339,18 +335,39 @@ jobs:
           rm -f ks.p12
           echo "✅ تم إنشاء مفتاح التوقيع وتخزينه بالخادم"
 
+      - name: Deploy (last, so the final deployment has all code)
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+
       - name: Smoke test
         run: |
-          sleep 15
           U=https://chad-brain.issamfhd6.workers.dev
-          echo "no token (expect 403):"
-          curl -s -o /dev/null -w "%{http_code}\n" $U/api/keystore
+          echo "waiting for the route (up to 6 tries):"
+          OK=0
+          for i in 1 2 3 4 5 6; do
+            sleep 10
+            CODE=$(curl -s -o /dev/null -w "%{http_code}" $U/api/keystore)
+            echo "try $i: $CODE"
+            if [ "$CODE" = "403" ]; then OK=1; break; fi
+          done
+          if [ "$OK" != "1" ]; then
+            echo "❌ المسار لم يظهر بعد 6 محاولات. ابعت لقطة من خطوة Patch guard.js and entry.js"
+            exit 1
+          fi
           echo "forged token (expect 403):"
           curl -s -o /dev/null -w "%{http_code}\n" -H "Authorization: Bearer aaa.bbb.ccc" $U/api/keystore
           echo "real GitHub token from this repo:"
           TOKEN=$(curl -sf -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=chad-brain" | jq -r .value)
           curl -s -H "Authorization: Bearer $TOKEN" $U/api/keystore -o ks.json
           jq -r '"success=" + (.success|tostring)' ks.json
+          if [ "$(jq -r .success ks.json)" != "true" ]; then
+            echo "الرد:"
+            head -c 300 ks.json
+            echo
+            exit 1
+          fi
           jq -r .keystore ks.json | base64 -d > ks.p12
           jq -r .pass ks.json > pass.txt
           echo "keystore bytes: $(stat -c %s ks.p12)"
