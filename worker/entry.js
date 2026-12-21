@@ -2,6 +2,7 @@ import base from "./index.js";
 import { handleAgent, AGENT_NAMES } from "./agents.js";
 import { chatFailover, providerStatus } from "./providers.js";
 import { compileMedia } from "./media.js";
+import { handleFix } from "./fix.js";
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",
@@ -34,7 +35,13 @@ export default {
       return J(res, res.success ? 200 : 500);
     }
 
-    if (u.pathname === "/api/providers") {
+    if (u.pathname === "/api/fix" && req.method === "POST") {
+  let fb = {};
+  try { fb = await req.json(); } catch (e) {}
+  const fr = await handleFix(fb, env);
+  return J(fr, fr.success ? 200 : 500);
+}
+if (u.pathname === "/api/providers") {
       return J({ success: true, providers: providerStatus(env) });
     }
 
