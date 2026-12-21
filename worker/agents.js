@@ -1,3 +1,4 @@
+import { chatFailover } from "./providers.js";
 import { PACKAGER_PROMPT, buildPackage } from "./packager.js";
 const RULES = "Project CHAD A.V.S, package com.chad.app. Android minSdk 26, compileSdk 34, Kotlin 1.9.22, Compose BOM 2023.10.01, compiler ext 1.5.8, AGP 8.2.2, Gradle 8.2. Free services only. Never mention Google trademarks in UI text. Answer in clear Arabic, code in English. Prefer small patches; for big files propose a GitHub Actions generator workflow.";
 const SYSTEMS = {
@@ -70,10 +71,8 @@ async function viaPollinations(messages) {
 }
 
 async function callLLM(env, messages) {
-  const errs = [];
-  try { return await viaWorkersAI(env, messages); } catch (e) { errs.push("cf: " + e.message); }
-  try { return await viaPollinations(messages); } catch (e) { errs.push("pollinations: " + e.message); }
-  throw new Error(errs.join(" | "));
+  const r = await chatFailover(env, messages);
+  return { provider: r.provider, content: r.content, notice: r.notice };
 }
 
 export async function handleAgent(body, env) {
@@ -92,9 +91,9 @@ export async function handleAgent(body, env) {
     const out = await callLLM(env, messages);
     if (agent === "PACKAGER_AGENT") {
   const pk = buildPackage(out.content, body.name);
-  return { success: true, task: "agent", agent, provider: out.provider, content: pk.summary, files: pk.files, name: pk.name };
+  return { success: true, task: "agent", agent, provider: out.provider, notice: out.notice || "", content: pk.summary, files: pk.files, name: pk.name };
 }
-return { success: true, task: "agent", agent, provider: out.provider, content: out.content };
+return { success: true, task: "agent", agent, provider: out.provider, notice: out.notice || "", content: out.content };
   } catch (e) {
     return { success: false, task: "agent", agent, error: e.message };
   }

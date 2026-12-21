@@ -1,17 +1,30 @@
 import base from "./index.js";
 import { handleAgent, AGENT_NAMES } from "./agents.js";
+import { chatFailover, providerStatus } from "./providers.js";
+import { compileMedia } from "./media.js";
+
 const CORS = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "Content-Type",
   "Access-Control-Allow-Methods": "GET, POST, OPTIONS"
 };
-const J = (o, s) => new Response(JSON.stringify(o), {
-  status: s || 200,
-  headers: Object.assign({ "Content-Type": "application/json; charset=utf-8" }, CORS)
-});
+const J = function (o, s) {
+  return new Response(JSON.stringify(o), {
+    status: s || 200,
+    headers: Object.assign({ "Content-Type": "application/json; charset=utf-8" }, CORS)
+  });
+};
+
+const TEXT_SYS = {
+  text: "You are a helpful assistant. Answer in the same language as the user, clearly and briefly.",
+  code: "You are an expert programmer. Give correct, runnable code and a short explanation in the user's language."
+};
+const MEDIA_TASKS = ["image", "image_edit", "video"];
+
 export default {
   async fetch(req, env, ctx) {
     const u = new URL(req.url);
+
     if (u.pathname === "/api/agent") {
       if (req.method === "OPTIONS") return new Response(null, { headers: CORS });
       if (req.method === "GET") return J({ success: true, agents: AGENT_NAMES });
@@ -20,6 +33,59 @@ export default {
       const res = await handleAgent(body, env);
       return J(res, res.success ? 200 : 500);
     }
+
+    if (u.pathname === "/api/providers") {
+      return J({ success: true, providers: providerStatus(env) });
+    }
+
+    if (u.pathname === "/api/chat" && req.method === "POST") {
+      const raw = await req.text();
+      let body = null;
+      try { body = JSON.parse(raw); } catch (e) {}
+      const task = body ? String(body.task || body.mode || "") : "";
+
+      if (body && (task === "text" || task === "code")) {
+        try {
+          const r = await chatFailover(env, [
+            { role: "system", content: TEXT_SYS[task] },
+            { role: "user", content: String(body.prompt || "").slice(0, 8000) }
+          ]);
+          return J({
+            success: true,
+            provider: r.provider,
+            task: task,
+            content: r.content + (r.notice ? "\n\n⚠️ " + r.notice : "")
+          });
+        } catch (e) {}
+      }
+
+      let used = "";
+      let forward = raw;
+      if (body && MEDIA_TASKS.indexOf(task) >= 0 && body.prompt) {
+        used = await compileMedia(env, task, String(body.prompt));
+        if (used) {
+          forward = JSON.stringify(Object.assign({}, body, { prompt: used, originalPrompt: body.prompt }));
+        }
+      }
+
+      const hh = new Headers(req.headers);
+      hh.delete("content-length");
+      const res = await base.fetch(new Request(req.url, { method: "POST", headers: hh, body: forward }), env, ctx);
+      if (!used) return res;
+      try {
+        const j = await res.clone().json();
+        j.usedPrompt = used;
+        j.originalPrompt = body.prompt;
+        const line = "🎯 الوصف المُستخدم: " + used;
+        j.content = typeof j.content === "string" && j.content ? j.content + "\n\n" + line : line;
+        const h = new Headers(res.headers);
+        h.delete("content-length");
+        return new Response(JSON.stringify(j), { status: res.status, headers: h });
+      } catch (e) {
+        return res;
+      }
+    }
+
     return base.fetch(req, env, ctx);
   }
 };

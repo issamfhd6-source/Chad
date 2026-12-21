@@ -146,7 +146,7 @@ private fun ccCallOnce(base: String, prompt: String, agent: String, history: Lis
         val txt = stream.bufferedReader(Charsets.UTF_8).use { it.readText() }
         val j = JSONObject(txt)
         if (j.optBoolean("success")) {
-            CcMsg("assistant", j.optString("content"),
+            CcMsg("assistant", j.optString("content") + (if (j.optString("notice").isNotEmpty()) "\n\n⚠️ " + j.optString("notice") else ""),
                 j.optString("agent") + " · " + j.optString("provider").substringAfterLast('/'), pkg = ccPkgOf(j))
         } else {
             CcMsg("assistant", "فشل: " + j.optString("error", txt), "خطأ")
