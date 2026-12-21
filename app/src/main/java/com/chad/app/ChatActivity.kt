@@ -63,6 +63,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -288,6 +289,21 @@ private fun CcChatScreen() {
     var input by remember { mutableStateOf("") }
     var agent by remember { mutableStateOf("auto") }
     var busy by remember { mutableStateOf(false) }
+
+var status by remember { mutableStateOf("يفكر...") }
+var pendingVerb by remember { mutableStateOf("يفكر...") }
+LaunchedEffect(busy) {
+    if (busy) {
+        status = "يفكر..."
+        delay(2500)
+        status = pendingVerb
+        delay(25000)
+        status = pendingVerb.removeSuffix("...") + "... قد يستغرق وقتاً أطول"
+        delay(30000)
+        status = "ما زال يعمل على طلبك، لحظات..."
+    }
+}
+
     var menu by remember { mutableStateOf(false) }
 
 var keyDialog by remember { mutableStateOf(false) }
@@ -334,6 +350,7 @@ if (keyDialog) {
         input = ""
         busy = true
         val chosen = agent
+                  pendingVerb = ccIntentVerb(text, chosen)
         scope.launch {
             val res = withContext(Dispatchers.IO) { ccCall(url, text, chosen, history) }
             msgs.add(res)
@@ -358,7 +375,7 @@ if (keyDialog) {
             Column(modifier = Modifier.weight(1f)) {
                 Text("CHAD A.V.S", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
                 Text(
-                    if (busy) "يكتب..." else "منصة التطوير والوسائط الذكية",
+                    if (busy) status else "منصة التطوير والوسائط الذكية",
                     color = Color(0xFFCDE8E3),
                     fontSize = 12.sp
                 )
@@ -463,7 +480,7 @@ DropdownMenuItem(
                 item {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                         Text(
-                            "يكتب...",
+                            status,
                             fontSize = 13.sp,
                             color = WaMeta,
                             modifier = Modifier
@@ -523,5 +540,21 @@ DropdownMenuItem(
                 }
             }
         }
+    }
+}
+
+private fun ccIntentVerb(prompt: String, agent: String): String {
+    val p = prompt.lowercase()
+    fun has(vararg w: String): Boolean = w.any { p.contains(it) }
+    return when {
+        has("خطأ", "error", "exception", "فشل", "crash", "مشكلة", "bug") -> "يفحص ويحلل المشكلة..."
+        agent == "PACKAGER_AGENT" || has("حزمة", "مشروع كامل", "zip") -> "ينشئ ملفات المشروع..."
+        agent == "MEDIA_AGENT" || has("صورة", "صوت", "فيديو", "image", "video", "tts") -> "يجهّز الوسائط..."
+        agent == "DEPLOY_AGENT" || has("workflow", "نشر", "deploy", "actions", "release") -> "يجهّز خطوات النشر..."
+        agent == "QA_AGENT" || has("راجع", "مراجعة", "review", "اختبار") -> "يراجع ويدقّق..."
+        has("اشرح", "ما هو", "ما هي", "كيف", "لماذا", "شو ", "ليش", "what", "how", "why", "explain") -> "يفكر ويحلل..."
+        has("تطبيق", "واجهة", "شاشة", "تصميم", "app", "ui") -> "ينشئ ويصمّم..."
+        has("كود", "دالة", "function", "class", "kotlin", "compose", "اكتب") -> "يكتب الكود..."
+        else -> "يفكر..."
     }
 }
