@@ -1,0 +1,375 @@
+name: Resilience + Media Match (setup-android-11)
+on: workflow_dispatch
+permissions:
+  contents: write
+  actions: write
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Write worker/providers.js
+        run: |
+          cat > worker/providers.js <<'EOF_P'
+          const DEAD = new Map();
+
+          const DEFAULT_CF = [
+            "@cf/meta/llama-4-scout-17b-16e-instruct",
+            "@cf/zai-org/glm-4.7-flash",
+            "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
+          ];
+
+          function classify(status, msg) {
+            const m = String(msg || "");
+            if (status === 402 || /payment|subscri|billing|upgrade/i.test(m))
+              return { kind: "paid", ar: "أصبح يتطلب اشتراكاً", ms: 6 * 3600e3 };
+            if (status === 401 || status === 403)
+              return { kind: "auth", ar: "المفتاح غير صالح أو يتطلب اشتراكاً", ms: 6 * 3600e3 };
+            if (status === 404 || /deprecated|not found|no such model|unknown model|5028/i.test(m))
+              return { kind: "gone", ar: "الموديل لم يعد متاحاً", ms: 12 * 3600e3 };
+            if (/daily|allocation/i.test(m))
+              return { kind: "quota", ar: "انتهت الحصة اليومية", ms: 3600e3 };
+            if (status === 429 || /quota|rate.?limit|neuron|exceeded|capacity|too many/i.test(m))
+              return { kind: "quota", ar: "انتهت الحصة مؤقتاً", ms: 5 * 60e3 };
+            return { kind: "error", ar: "خطأ مؤقت", ms: 30e3 };
+          }
+
+          async function oai(url, key, model, messages, extra) {
+            const ctl = new AbortController();
+            const t = setTimeout(function () { ctl.abort(); }, 40000);
+            try {
+              const r = await fetch(url, {
+                method: "POST",
+                headers: Object.assign({ "Content-Type": "application/json", Authorization: "Bearer " + key }, extra || {}),
+                body: JSON.stringify({ model: model, messages: messages, max_tokens: 3500 }),
+                signal: ctl.signal
+              });
+              if (!r.ok) {
+                const txt = await r.text().catch(function () { return ""; });
+                const e = new Error("HTTP " + r.status + " " + txt.slice(0, 160));
+                e.status = r.status;
+                throw e;
+              }
+              const j = await r.json();
+              const c = j.choices && j.choices[0] && j.choices[0].message && j.choices[0].message.content;
+              if (!c) throw new Error("empty");
+              return c;
+            } finally {
+              clearTimeout(t);
+            }
+          }
+
+          async function cf(env, model, messages) {
+            const r = await env.AI.run(model, { messages: messages, max_tokens: 3000 });
+            let c = "";
+            if (typeof r === "string") c = r;
+            else if (r && r.response) c = r.response;
+            else if (r && r.choices && r.choices[0] && r.choices[0].message) c = r.choices[0].message.content || "";
+            if (!c) throw new Error("empty");
+            return c;
+          }
+
+          export function candidates(env) {
+            const L = [];
+            if (env.AI) {
+              const ms = env.CF_MODELS
+                ? String(env.CF_MODELS).split(",").map(function (s) { return s.trim(); }).filter(Boolean)
+                : DEFAULT_CF;
+              ms.forEach(function (m) {
+                L.push({ id: "cf:" + m.split("/").pop(), run: function (x) { return cf(env, m, x); } });
+              });
+            }
+            if (env.GROQ_API_KEY) {
+              const m = env.GROQ_MODEL || "llama-3.3-70b-versatile";
+              L.push({ id: "groq:" + m, run: function (x) {
+                return oai("https://api.groq.com/openai/v1/chat/completions", env.GROQ_API_KEY, m, x);
+              } });
+            }
+            if (env.GEMINI_API_KEY) {
+              const m = env.GEMINI_MODEL || "gemini-2.5-flash";
+              L.push({ id: "gemini:" + m, run: function (x) {
+                return oai("https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", env.GEMINI_API_KEY, m, x);
+              } });
+            }
+            if (env.OPENROUTER_API_KEY) {
+              const m = env.OPENROUTER_MODEL || "meta-llama/llama-3.3-70b-instruct:free";
+              L.push({ id: "openrouter:" + m, run: function (x) {
+                return oai("https://openrouter.ai/api/v1/chat/completions", env.OPENROUTER_API_KEY, m, x, { "X-Title": "CHAD" });
+              } });
+            }
+            if (env.HF_API_KEY) {
+              const m = env.HF_MODEL || "meta-llama/Llama-3.3-70B-Instruct";
+              L.push({ id: "hf:" + m, run: function (x) {
+                return oai("https://router.huggingface.co/v1/chat/completions", env.HF_API_KEY, m, x);
+              } });
+            }
+            L.push({ id: "pollinations", run: function (x) {
+              return oai("https://text.pollinations.ai/openai", "none", "openai", x);
+            } });
+            return L;
+          }
+
+          export async function chatFailover(env, messages) {
+            const tried = [];
+            const notices = [];
+            for (let pass = 0; pass < 2; pass++) {
+              for (const c of candidates(env)) {
+                const d = DEAD.get(c.id);
+                const hard = d && (d.kind === "paid" || d.kind === "auth" || d.kind === "gone");
+                if (d && d.until > Date.now() && (pass === 0 || hard)) {
+                  if (d.kind === "paid" || d.kind === "auth") notices.push(c.id + ": " + d.ar);
+                  continue;
+                }
+                try {
+                  const content = await c.run(messages);
+                  DEAD.delete(c.id);
+                  const uniq = notices.filter(function (x, i) { return notices.indexOf(x) === i; });
+                  return { provider: c.id, content: content, notice: uniq.join(" | ") };
+                } catch (e) {
+                  const k = classify(e.status, e.message);
+                  DEAD.set(c.id, { until: Date.now() + k.ms, kind: k.kind, ar: k.ar });
+                  tried.push(c.id + " (" + k.ar + ")");
+                  if (k.kind === "paid" || k.kind === "auth") notices.push(c.id + ": " + k.ar);
+                }
+              }
+              if (tried.length) break;
+            }
+            throw new Error("كل المزودين غير متاحين حالياً: " + (tried.join("، ") || "لا يوجد مزود مُعدّ"));
+          }
+
+          export function providerStatus(env) {
+            return candidates(env).map(function (c) {
+              const d = DEAD.get(c.id);
+              if (d && d.until > Date.now()) {
+                return { id: c.id, status: "معطّل مؤقتاً", reason: d.ar, minutes: Math.ceil((d.until - Date.now()) / 60000) };
+              }
+              return { id: c.id, status: "جاهز" };
+            });
+          }
+          EOF_P
+
+      - name: Write worker/media.js
+        run: |
+          cat > worker/media.js <<'EOF_M'
+          import { chatFailover } from "./providers.js";
+
+          const SYS =
+            "You are a prompt engineer for text-to-image and text-to-video models. " +
+            "Translate the user's request (it may be Arabic) into ONE detailed English prompt. " +
+            "Keep EVERY subject, object, color, number, written text, place and action exactly as requested. " +
+            "Never replace, drop or invent main subjects. Add only style, lighting and camera details. " +
+            "Output only the prompt text, maximum 80 words.";
+
+          export async function compileMedia(env, task, prompt) {
+            try {
+              let sys = SYS;
+              if (task === "video") {
+                sys += " This is for a short storyboard: describe one consistent main subject, one setting and one visual style that stay the same across all scenes.";
+              }
+              if (task === "image_edit") {
+                sys += " The text is an edit instruction: translate it faithfully as an instruction, do not describe a new scene.";
+              }
+              const r = await chatFailover(env, [
+                { role: "system", content: sys },
+                { role: "user", content: String(prompt).slice(0, 1500) }
+              ]);
+              const t = String(r.content || "")
+                .replace(/^["'\s]+|["'\s]+$/g, "")
+                .replace(/\s*\n+\s*/g, " ")
+                .slice(0, 700);
+              return t.length > 10 ? t : "";
+            } catch (e) {
+              return "";
+            }
+          }
+          EOF_M
+
+      - name: Write worker/entry.js
+        run: |
+          cat > worker/entry.js <<'EOF_E'
+          import base from "./index.js";
+          import { handleAgent, AGENT_NAMES } from "./agents.js";
+          import { chatFailover, providerStatus } from "./providers.js";
+          import { compileMedia } from "./media.js";
+
+          const CORS = {
+            "Access-Control-Allow-Origin": "*",
+            "Access-Control-Allow-Headers": "Content-Type",
+            "Access-Control-Allow-Methods": "GET, POST, OPTIONS"
+          };
+          const J = function (o, s) {
+            return new Response(JSON.stringify(o), {
+              status: s || 200,
+              headers: Object.assign({ "Content-Type": "application/json; charset=utf-8" }, CORS)
+            });
+          };
+
+          const TEXT_SYS = {
+            text: "You are a helpful assistant. Answer in the same language as the user, clearly and briefly.",
+            code: "You are an expert programmer. Give correct, runnable code and a short explanation in the user's language."
+          };
+          const MEDIA_TASKS = ["image", "image_edit", "video"];
+
+          export default {
+            async fetch(req, env, ctx) {
+              const u = new URL(req.url);
+
+              if (u.pathname === "/api/agent") {
+                if (req.method === "OPTIONS") return new Response(null, { headers: CORS });
+                if (req.method === "GET") return J({ success: true, agents: AGENT_NAMES });
+                let body = {};
+                try { body = await req.json(); } catch (e) {}
+                const res = await handleAgent(body, env);
+                return J(res, res.success ? 200 : 500);
+              }
+
+              if (u.pathname === "/api/providers") {
+                return J({ success: true, providers: providerStatus(env) });
+              }
+
+              if (u.pathname === "/api/chat" && req.method === "POST") {
+                const raw = await req.text();
+                let body = null;
+                try { body = JSON.parse(raw); } catch (e) {}
+                const task = body ? String(body.task || body.mode || "") : "";
+
+                if (body && (task === "text" || task === "code")) {
+                  try {
+                    const r = await chatFailover(env, [
+                      { role: "system", content: TEXT_SYS[task] },
+                      { role: "user", content: String(body.prompt || "").slice(0, 8000) }
+                    ]);
+                    return J({
+                      success: true,
+                      provider: r.provider,
+                      task: task,
+                      content: r.content + (r.notice ? "\n\n⚠️ " + r.notice : "")
+                    });
+                  } catch (e) {}
+                }
+
+                let used = "";
+                let forward = raw;
+                if (body && MEDIA_TASKS.indexOf(task) >= 0 && body.prompt) {
+                  used = await compileMedia(env, task, String(body.prompt));
+                  if (used) {
+                    forward = JSON.stringify(Object.assign({}, body, { prompt: used, originalPrompt: body.prompt }));
+                  }
+                }
+
+                const hh = new Headers(req.headers);
+                hh.delete("content-length");
+                const res = await base.fetch(new Request(req.url, { method: "POST", headers: hh, body: forward }), env, ctx);
+                if (!used) return res;
+                try {
+                  const j = await res.clone().json();
+                  j.usedPrompt = used;
+                  j.originalPrompt = body.prompt;
+                  const line = "🎯 الوصف المُستخدم: " + used;
+                  j.content = typeof j.content === "string" && j.content ? j.content + "\n\n" + line : line;
+                  const h = new Headers(res.headers);
+                  h.delete("content-length");
+                  return new Response(JSON.stringify(j), { status: res.status, headers: h });
+                } catch (e) {
+                  return res;
+                }
+              }
+
+              return base.fetch(req, env, ctx);
+            }
+          };
+          EOF_E
+
+      - name: Patch worker/agents.js
+        run: |
+          python3 - <<'EOF_PY'
+          p = "worker/agents.js"
+          s = open(p, encoding="utf-8").read()
+          if "providers.js" in s:
+              print("already patched")
+          else:
+              a = s.index("async function callLLM")
+              b = s.index("export async function handleAgent")
+              new = ('async function callLLM(env, messages) {\n'
+                     '  const r = await chatFailover(env, messages);\n'
+                     '  return { provider: r.provider, content: r.content, notice: r.notice };\n'
+                     '}\n\n')
+              s = s[:a] + new + s[b:]
+              assert "provider: out.provider," in s, "return not found"
+              s = s.replace("provider: out.provider,", 'provider: out.provider, notice: out.notice || "",')
+              s = 'import { chatFailover } from "./providers.js";\n' + s
+              open(p, "w", encoding="utf-8").write(s)
+          EOF_PY
+          grep -n "providers.js\|callLLM\|notice" worker/agents.js
+
+      - name: Patch ChatActivity.kt (show notices)
+        run: |
+          python3 - <<'EOF_PY'
+          p = "app/src/main/java/com/chad/app/ChatActivity.kt"
+          s = open(p, encoding="utf-8").read()
+          if 'optString("notice")' in s:
+              print("already patched")
+          else:
+              old = 'CcMsg("assistant", j.optString("content"),'
+              assert old in s, "pattern not found"
+              new = ('CcMsg("assistant", j.optString("content") + '
+                     '(if (j.optString("notice").isNotEmpty()) "\\n\\n⚠️ " + j.optString("notice") else ""),')
+              s = s.replace(old, new, 1)
+              open(p, "w", encoding="utf-8").write(s)
+          EOF_PY
+          grep -n "notice" app/src/main/java/com/chad/app/ChatActivity.kt
+
+      - name: Commit
+        run: |
+          git config user.name "chad-bot"
+          git config user.email "bot@users.noreply.github.com"
+          git add worker app
+          git commit -m "Failover providers + media prompt matching" || echo "nothing to commit"
+          git pull --rebase --autostash origin main
+          git push origin HEAD:main
+
+      - name: Deploy
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+
+      - name: Put optional secrets
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          HF_API_KEY: ${{ secrets.HF_API_KEY }}
+        run: |
+          for N in GROQ_API_KEY GEMINI_API_KEY OPENROUTER_API_KEY HF_API_KEY; do
+            V="${!N}"
+            if [ -n "$V" ]; then
+              printf '%s' "$V" | npx --yes wrangler secret put "$N"
+            else
+              echo "skip $N (not set)"
+            fi
+          done
+
+      - name: Trigger APK build
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run android-build.yml --ref main
+
+      - name: Smoke test
+        run: |
+          sleep 10
+          U=https://chad-brain.issamfhd6.workers.dev
+          echo "--- providers"
+          curl -s $U/api/providers | python3 -c "import sys,json; d=json.load(sys.stdin); [print(p) for p in d['providers']]"
+          echo "--- image"
+          curl -s -m 100 -X POST $U/api/chat -H "Content-Type: application/json" \
+            -d '{"task":"image","prompt":"قطة بيضاء تجلس على كرسي أزرق بجانب نافذة"}' \
+            | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('success')); print(d.get('usedPrompt')); print(d.get('imageUrl'))"
+          echo "--- text"
+          curl -s -m 100 -X POST $U/api/chat -H "Content-Type: application/json" \
+            -d '{"task":"text","prompt":"اكتب جملة ترحيب قصيرة"}' \
+            | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('success'), d.get('provider')); print(d.get('content'))"
