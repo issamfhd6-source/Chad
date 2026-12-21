@@ -1,8 +1,9 @@
+import { PACKAGER_PROMPT, buildPackage } from "./packager.js";
 const RULES = "Project CHAD A.V.S, package com.chad.app. Android minSdk 26, compileSdk 34, Kotlin 1.9.22, Compose BOM 2023.10.01, compiler ext 1.5.8, AGP 8.2.2, Gradle 8.2. Free services only. Never mention Google trademarks in UI text. Answer in clear Arabic, code in English. Prefer small patches; for big files propose a GitHub Actions generator workflow.";
 const SYSTEMS = {
   ANDROID_ARCHITECT: "You are a senior Android architect (Kotlin, Compose, Room, UI). " + RULES,
   MEDIA_AGENT: "You design image, audio and video generation flows and prompts. " + RULES,
-  PACKAGER_AGENT: "You output complete project file trees (Gradle, Manifest, README, build scripts). " + RULES,
+  PACKAGER_AGENT: PACKAGER_PROMPT + " " + RULES,
   DEPLOY_AGENT: "You write GitHub Actions, Releases and Cloudflare deployment steps. " + RULES,
   QA_AGENT: "You review code and build logs: compile errors, security, performance, minSdk 26, RTL, APK size. Give exact fixes. " + RULES
 };
@@ -37,7 +38,7 @@ async function viaWorkersAI(env, messages) {
   const errs = [];
   for (const m of models) {
     try {
-      const r = await env.AI.run(m, { messages, max_tokens: 1500 });
+      const r = await env.AI.run(m, { messages, max_tokens: 3500 });
       const c = cfText(r);
       if (!c) throw new Error("empty");
       return { provider: "cloudflare-ai:" + m, content: c };
@@ -89,7 +90,11 @@ export async function handleAgent(body, env) {
   messages.push({ role: "user", content: prompt });
   try {
     const out = await callLLM(env, messages);
-    return { success: true, task: "agent", agent, provider: out.provider, content: out.content };
+    if (agent === "PACKAGER_AGENT") {
+  const pk = buildPackage(out.content, body.name);
+  return { success: true, task: "agent", agent, provider: out.provider, content: pk.summary, files: pk.files, name: pk.name };
+}
+return { success: true, task: "agent", agent, provider: out.provider, content: out.content };
   } catch (e) {
     return { success: false, task: "agent", agent, error: e.message };
   }

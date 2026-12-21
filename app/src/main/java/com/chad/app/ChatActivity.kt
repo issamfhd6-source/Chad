@@ -83,7 +83,8 @@ private data class CcMsg(
     val role: String,
     val text: String,
     val meta: String = "",
-    val ts: Long = System.currentTimeMillis()
+    val ts: Long = System.currentTimeMillis(),
+    val pkg: String = ""
 )
 
 private val CC_AGENTS = listOf(
@@ -114,14 +115,14 @@ private fun ccLoad(p: SharedPreferences): List<CcMsg> = try {
     val a = JSONArray(p.getString("chat_history", "[]"))
     (0 until a.length()).map {
         val o = a.getJSONObject(it)
-        CcMsg(o.getString("r"), o.getString("t"), o.optString("m"), o.optLong("ts", 0L))
+        CcMsg(o.getString("r"), o.getString("t"), o.optString("m"), o.optLong("ts", 0L), o.optString("p"))
     }
 } catch (e: Exception) { emptyList() }
 
 private fun ccSave(p: SharedPreferences, list: List<CcMsg>) {
     val a = JSONArray()
     list.takeLast(40).forEach {
-        a.put(JSONObject().put("r", it.role).put("t", it.text).put("m", it.meta).put("ts", it.ts))
+        a.put(JSONObject().put("r", it.role).put("t", it.text).put("m", it.meta).put("ts", it.ts).put("p", it.pkg))
     }
     p.edit().putString("chat_history", a.toString()).apply()
 }
@@ -146,7 +147,7 @@ private fun ccCallOnce(base: String, prompt: String, agent: String, history: Lis
         val j = JSONObject(txt)
         if (j.optBoolean("success")) {
             CcMsg("assistant", j.optString("content"),
-                j.optString("agent") + " · " + j.optString("provider").substringAfterLast('/'))
+                j.optString("agent") + " · " + j.optString("provider").substringAfterLast('/'), pkg = ccPkgOf(j))
         } else {
             CcMsg("assistant", "فشل: " + j.optString("error", txt), "خطأ")
         }
@@ -234,7 +235,22 @@ private fun CcBubble(m: CcMsg) {
                     SelectionContainer { Text(part.trim(), fontSize = 15.sp, color = WaText) }
                 }
             }
-            if (time.isNotEmpty()) {
+            if (m.pkg.isNotEmpty()) {
+    val pkgCtx = LocalContext.current
+    Text(
+        "📦 حفظ المشروع ZIP",
+        fontSize = 13.sp,
+        color = Color.White,
+        fontWeight = FontWeight.Bold,
+        modifier = Modifier
+            .padding(top = 6.dp)
+            .clip(RoundedCornerShape(50))
+            .background(WaGreen)
+            .clickable { ccExportZip(pkgCtx, m.pkg) }
+            .padding(horizontal = 14.dp, vertical = 7.dp)
+    )
+}
+if (time.isNotEmpty()) {
                 Text(
                     time,
                     fontSize = 10.sp,
