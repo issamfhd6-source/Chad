@@ -18,6 +18,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: main
+          fetch-depth: 10
 
       - name: Guards and collect
         id: g
@@ -41,7 +42,8 @@ jobs:
               exit 0
             fi
           else
-            RUN_ID=$(gh run list --workflow android-build.yml --status failure --limit 1 --json databaseId -q '.[0].databaseId')
+            RUN_ID=$(gh run list --workflow android-build.yml --status failure --limit 1 --json databaseId,createdAt -q '.[0].databaseId')
+            gh run list --workflow android-build.yml --status failure --limit 1 --json databaseId,createdAt
           fi
           if [ -z "$RUN_ID" ]; then
             echo "لا يوجد بناء فاشل."
@@ -50,12 +52,12 @@ jobs:
           fi
           gh run view "$RUN_ID" --log-failed > /tmp/full.log 2>&1 || true
           echo "run id: $RUN_ID | log lines: $(wc -l < /tmp/full.log)"
-          grep -m6 -iE "(e: |error:|went wrong)" /tmp/full.log || head -n 8 /tmp/full.log
+          grep -m8 -E "(^|[[:space:]])e: |error:|went wrong|Unresolved reference|mismatch" /tmp/full.log || echo "(لا أسطر خطأ واضحة بالسجل)"
           python3 - <<'EOF_PY'
-          import re, os, json
+          import re, os, json, subprocess
           raw = open("/tmp/full.log", encoding="utf-8", errors="ignore").read().splitlines()
           lines = [re.sub(r'^.*?\d{4}-\d\d-\d\dT[\d:.]+Z\s?', '', l) for l in raw]
-          key = re.compile(r'(^e: |error:|FAILED|went wrong|Unresolved|Execution failed|Could not|not found|Manifest merger)', re.I)
+          key = re.compile(r'(^e: |error:|FAILED|went wrong|Unresolved|Execution failed|Could not|not found|Manifest merger|mismatch)', re.I)
           sel = [l for l in lines if key.search(l)][:70]
           log = "\n".join(sel + ["--- tail ---"] + lines[-40:])[-7000:]
           paths = []
@@ -65,6 +67,14 @@ jobs:
                   continue
               if os.path.isfile(p):
                   paths.append(p)
+          if not paths:
+              out = subprocess.run("git log -n 6 --name-only --pretty=format: -- app",
+                                   shell=True, capture_output=True, text=True).stdout.split()
+              for p in out:
+                  if re.match(r'^app/.+\.(kt|xml|kts)$', p) and not p.startswith("app/build/") \
+                     and os.path.isfile(p) and p not in paths and len(paths) < 3:
+                      paths.append(p)
+              print("fallback to recently changed files")
           if re.search(r'build\.gradle|Could not resolve|plugin|dependenc', log, re.I):
               if os.path.isfile("app/build.gradle.kts") and "app/build.gradle.kts" not in paths:
                   paths.append("app/build.gradle.kts")
@@ -75,7 +85,7 @@ jobs:
           json.dump({"log": log, "files": files}, open("/tmp/req.json", "w"))
           EOF_PY
           if [ -f /tmp/skip ]; then
-            echo "لم أجد ملفات مصدر في السجل لإصلاحها."
+            echo "لم أجد ملفات مصدر لإصلاحها."
             echo "skip=true" >> $GITHUB_OUTPUT
           fi
 
