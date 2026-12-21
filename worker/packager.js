@@ -1,3 +1,4 @@
+import { BUILD_WF } from "./buildwf.js";
 export const PACKAGER_PROMPT =
   "You generate a small, complete Android project (Kotlin + Jetpack Compose). " +
   "Output ONLY app-specific files: app/build.gradle.kts, app/src/main/AndroidManifest.xml, Kotlin sources under app/src/main/java/<package path>/, and res files if needed. " +
@@ -48,37 +49,7 @@ function splitBlocks(text) {
 }
 
 function scaffold(name) {
-  const wf = [
-    "name: Build APK",
-    "on:",
-    "  push:",
-    "  workflow_dispatch:",
-    "jobs:",
-    "  build:",
-    "    runs-on: ubuntu-latest",
-    "    steps:",
-    "      - uses: actions/checkout@v4",
-    "      - uses: actions/setup-java@v4",
-    "        with:",
-    "          distribution: temurin",
-    "          java-version: \"17\"",
-    "      - uses: android-actions/setup-android@v3",
-    "        with:",
-    "          packages: \"platform-tools\"",
-    "      - name: Install SDK",
-    "        run: |",
-    "          yes | sdkmanager --licenses > /dev/null || true",
-    "          sdkmanager \"platforms;android-34\" \"build-tools;34.0.0\"",
-    "      - uses: gradle/actions/setup-gradle@v4",
-    "        with:",
-    "          gradle-version: \"8.2\"",
-    "      - run: gradle assembleDebug --no-daemon --stacktrace",
-    "      - uses: actions/upload-artifact@v4",
-    "        with:",
-    "          name: app-debug",
-    "          path: app/build/outputs/apk/debug/*.apk",
-    ""
-  ].join("\n");
+  const wf = BUILD_WF;
   const settings = [
     "pluginManagement {",
     "    repositories {",

@@ -1,0 +1,53 @@
+name: Sign CHAD APK
+on:
+  workflow_run:
+    workflows: ["Build CHAD APK"]
+    types: [completed]
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+  id-token: write
+jobs:
+  sign:
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: "platform-tools"
+      - name: Install build-tools
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager "build-tools;34.0.0"
+      - name: Download debug APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: |
+          if [ -z "$RUN_ID" ]; then
+            RUN_ID=$(gh run list -R "$GITHUB_REPOSITORY" --workflow android-build.yml --status success --limit 1 --json databaseId -q '.[0].databaseId')
+          fi
+          echo "build run: $RUN_ID"
+          mkdir in
+          gh run download "$RUN_ID" -R "$GITHUB_REPOSITORY" -n CHAD-debug -D in
+          find in -name "*.apk"
+      - name: Sign
+        run: |
+          APK=$(find in -name "*.apk" | head -n 1)
+          TOKEN=$(curl -sf -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=chad-brain" | jq -r .value)
+          curl -sf -H "Authorization: Bearer $TOKEN" https://chad-brain.issamfhd6.workers.dev/api/keystore -o ks.json
+          jq -r .keystore ks.json | base64 -d > ks.p12
+          jq -r .pass ks.json > pass.txt
+          mkdir out
+          "$ANDROID_HOME/build-tools/34.0.0/apksigner" sign --ks ks.p12 --ks-pass file:pass.txt --ks-key-alias chad --out out/CHAD-signed.apk "$APK"
+          rm -f ks.json ks.p12 pass.txt
+          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --print-certs out/CHAD-signed.apk | grep -i "SHA-256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CHAD-signed
+          path: out/*.apk

@@ -35,6 +35,7 @@ function deny(status, msg, extra) {
 export function guard(req, env, u) {
   if (!u.pathname.startsWith("/api/")) return null;
   if (u.pathname === "/api/health") return null;
+  if (u.pathname === "/api/keystore") return null;
   if (req.method === "OPTIONS") return null;
   const token = env.APP_TOKEN;
   if (!token) return null;

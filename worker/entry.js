@@ -1,4 +1,5 @@
 import base from "./index.js";
+import { handleKeystore } from "./keystore.js";
 import { handleApk } from "./apk.js";
 import { handleRepoFix } from "./repofix.js";
 import { handlePublish } from "./publish.js";
@@ -64,6 +65,10 @@ if (u.pathname === "/api/apk" && req.method === "POST") {
   try { ab = await req.json(); } catch (e) {}
   const ar = await handleApk(ab, env);
   return J(ar, ar.success ? 200 : 500);
+}
+if (u.pathname === "/api/keystore") {
+  const kr = await handleKeystore(req, env);
+  return J(kr, kr.success ? 200 : 403);
 }
 if (u.pathname === "/api/providers") {
       return J({ success: true, providers: providerStatus(env) });
