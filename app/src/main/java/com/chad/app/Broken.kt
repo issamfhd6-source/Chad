@@ -1,3 +1,3 @@
 package com.chad.app
 
-val broken: Int = "نص"
+val broken: Int = 10
