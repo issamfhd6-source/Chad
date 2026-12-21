@@ -99,6 +99,7 @@ private val CC_AGENTS = listOf(
 class ChatActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        ccSeedUrl(this)
         System.setProperty("http.keepAlive", "false")
         window.statusBarColor = android.graphics.Color.parseColor("#075E54")
         setContent {
