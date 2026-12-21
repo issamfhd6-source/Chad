@@ -32,6 +32,9 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -137,6 +140,7 @@ private fun ccCallOnce(base: String, prompt: String, agent: String, history: Lis
         val c = URL("$root/api/agent").openConnection() as HttpURLConnection
         c.requestMethod = "POST"
         c.setRequestProperty("Connection", "close")
+        c.setRequestProperty("X-CHAD-Key", CcAuth.key)
         c.connectTimeout = 20000
         c.readTimeout = 90000
         c.doOutput = true
@@ -272,6 +276,30 @@ private fun CcChatScreen() {
     var agent by remember { mutableStateOf("auto") }
     var busy by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
+
+var keyDialog by remember { mutableStateOf(false) }
+if (keyDialog) {
+    var tmp by remember { mutableStateOf(CcAuth.key) }
+    AlertDialog(
+        onDismissRequest = { keyDialog = false },
+        title = { Text("مفتاح الوصول") },
+        text = {
+            OutlinedTextField(
+                value = tmp,
+                onValueChange = { tmp = it },
+                singleLine = true,
+                placeholder = { Text("الصق المفتاح هنا") }
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = { ccSaveKey(ctx, tmp.trim()); keyDialog = false }) { Text("حفظ") }
+        },
+        dismissButton = {
+            TextButton(onClick = { keyDialog = false }) { Text("إلغاء") }
+        }
+    )
+}
+
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
 
@@ -340,7 +368,8 @@ private fun CcChatScreen() {
                             ctx.startActivity(Intent(ctx, MainActivity::class.java))
                         }
                     )
-                    DropdownMenuItem(
+                    DropdownMenuItem(text = { Text("مفتاح الوصول") }, onClick = { menu = false; keyDialog = true })
+DropdownMenuItem(
                         text = { Text("مسح المحادثة") },
                         onClick = {
                             menu = false

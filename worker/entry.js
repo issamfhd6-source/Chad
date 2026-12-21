@@ -1,4 +1,5 @@
 import base from "./index.js";
+import { guard } from "./guard.js";
 import { handleAgent, AGENT_NAMES } from "./agents.js";
 import { chatFailover, providerStatus } from "./providers.js";
 import { compileMedia } from "./media.js";
@@ -6,7 +7,7 @@ import { handleFix } from "./fix.js";
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "Content-Type",
+  "Access-Control-Allow-Headers": "Content-Type, X-CHAD-Key",
   "Access-Control-Allow-Methods": "GET, POST, OPTIONS"
 };
 const J = function (o, s) {
@@ -25,6 +26,8 @@ const MEDIA_TASKS = ["image", "image_edit", "video"];
 export default {
   async fetch(req, env, ctx) {
     const u = new URL(req.url);
+              const denied = guard(req, env, u);
+              if (denied) return denied;
 
     if (u.pathname === "/api/agent") {
       if (req.method === "OPTIONS") return new Response(null, { headers: CORS });

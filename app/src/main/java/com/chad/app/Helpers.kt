@@ -213,6 +213,7 @@ fun buildAndSendWorkerRequest(
     val url = URL(workerUrl.trimEnd('/') + "/api/chat")
     val conn = (url.openConnection() as HttpURLConnection).apply {
         requestMethod = "POST"
+        setRequestProperty("X-CHAD-Key", CcAuth.key)
         connectTimeout = 30000
         readTimeout = 180000
         doOutput = true
