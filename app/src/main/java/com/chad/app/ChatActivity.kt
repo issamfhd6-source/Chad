@@ -398,7 +398,15 @@ if (keyDialog) {
                             ctx.startActivity(Intent(ctx, MainActivity::class.java))
                         }
                     )
-                    DropdownMenuItem(text = { Text("🔧 أصلح بناء آخر مشروع") }, onClick = {
+                    DropdownMenuItem(text = { Text("📥 تنزيل وتثبيت آخر APK") }, onClick = {
+    menu = false
+    msgs.add(CcMsg("assistant", "⏳ جاري البحث عن آخر APK جاهز...", "تنزيل"))
+    ccDownloadApk(ctx) { r ->
+        msgs.add(CcMsg("assistant", r, "تنزيل"))
+        ccSave(prefs, msgs)
+    }
+})
+DropdownMenuItem(text = { Text("🔧 أصلح بناء آخر مشروع") }, onClick = {
     menu = false
     msgs.add(CcMsg("assistant", "⏳ جاري فحص آخر بناء وإصلاحه...", "إصلاح"))
     ccRepoFix(ctx) { r ->

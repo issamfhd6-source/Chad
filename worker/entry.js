@@ -1,4 +1,5 @@
 import base from "./index.js";
+import { handleApk } from "./apk.js";
 import { handleRepoFix } from "./repofix.js";
 import { handlePublish } from "./publish.js";
 import { guard } from "./guard.js";
@@ -57,6 +58,12 @@ if (u.pathname === "/api/repofix" && req.method === "POST") {
   try { rb = await req.json(); } catch (e) {}
   const rr = await handleRepoFix(rb, env);
   return J(rr, rr.success ? 200 : 500);
+}
+if (u.pathname === "/api/apk" && req.method === "POST") {
+  let ab = {};
+  try { ab = await req.json(); } catch (e) {}
+  const ar = await handleApk(ab, env);
+  return J(ar, ar.success ? 200 : 500);
 }
 if (u.pathname === "/api/providers") {
       return J({ success: true, providers: providerStatus(env) });
