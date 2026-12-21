@@ -1,0 +1,97 @@
+name: Dynamic Status Words (setup-android-17)
+on: workflow_dispatch
+permissions:
+  contents: write
+  actions: write
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Write Kotlin snippets
+        run: |
+          cat > /tmp/verb.kt <<'EOF_K'
+
+          private fun ccIntentVerb(prompt: String, agent: String): String {
+              val p = prompt.lowercase()
+              fun has(vararg w: String): Boolean = w.any { p.contains(it) }
+              return when {
+                  has("خطأ", "error", "exception", "فشل", "crash", "مشكلة", "bug") -> "يفحص ويحلل المشكلة..."
+                  agent == "PACKAGER_AGENT" || has("حزمة", "مشروع كامل", "zip") -> "ينشئ ملفات المشروع..."
+                  agent == "MEDIA_AGENT" || has("صورة", "صوت", "فيديو", "image", "video", "tts") -> "يجهّز الوسائط..."
+                  agent == "DEPLOY_AGENT" || has("workflow", "نشر", "deploy", "actions", "release") -> "يجهّز خطوات النشر..."
+                  agent == "QA_AGENT" || has("راجع", "مراجعة", "review", "اختبار") -> "يراجع ويدقّق..."
+                  has("اشرح", "ما هو", "ما هي", "كيف", "لماذا", "شو ", "ليش", "what", "how", "why", "explain") -> "يفكر ويحلل..."
+                  has("تطبيق", "واجهة", "شاشة", "تصميم", "app", "ui") -> "ينشئ ويصمّم..."
+                  has("كود", "دالة", "function", "class", "kotlin", "compose", "اكتب") -> "يكتب الكود..."
+                  else -> "يفكر..."
+              }
+          }
+          EOF_K
+          cat > /tmp/state.kt <<'EOF_K'
+
+          var status by remember { mutableStateOf("يفكر...") }
+          var pendingVerb by remember { mutableStateOf("يفكر...") }
+          LaunchedEffect(busy) {
+              if (busy) {
+                  status = "يفكر..."
+                  delay(2500)
+                  status = pendingVerb
+                  delay(25000)
+                  status = pendingVerb.removeSuffix("...") + "... قد يستغرق وقتاً أطول"
+                  delay(30000)
+                  status = "ما زال يعمل على طلبك، لحظات..."
+              }
+          }
+          EOF_K
+
+      - name: Patch ChatActivity.kt
+        run: |
+          python3 - <<'EOF_PY'
+          p = "app/src/main/java/com/chad/app/ChatActivity.kt"
+          s = open(p, encoding="utf-8").read()
+          if "ccIntentVerb" in s:
+              print("already patched")
+          else:
+              def need(c, msg):
+                  if not c:
+                      raise SystemExit("FAILED: " + msg)
+
+              a = "import kotlinx.coroutines.Dispatchers"
+              need(a in s, "Dispatchers import anchor")
+              s = s.replace(a, "import kotlinx.coroutines.delay\n" + a, 1)
+
+              a = "var busy by remember { mutableStateOf(false) }"
+              need(a in s, "busy state anchor")
+              s = s.replace(a, a + "\n" + open("/tmp/state.kt", encoding="utf-8").read(), 1)
+
+              a = "val chosen = agent"
+              need(a in s, "chosen anchor")
+              s = s.replace(a, a + "\n                  pendingVerb = ccIntentVerb(text, chosen)", 1)
+
+              n = s.count('"يكتب..."')
+              need(n >= 1, "typing text not found")
+              s = s.replace('"يكتب..."', "status")
+              print("replaced typing text:", n)
+
+              s = s.rstrip("\n") + "\n" + open("/tmp/verb.kt", encoding="utf-8").read()
+              open(p, "w", encoding="utf-8").write(s)
+              print("patched")
+          EOF_PY
+          grep -n "ccIntentVerb\|pendingVerb\|status" app/src/main/java/com/chad/app/ChatActivity.kt | head -n 20
+
+      - name: Commit
+        run: |
+          git config user.name "chad-bot"
+          git config user.email "bot@users.noreply.github.com"
+          git add app
+          git commit -m "Dynamic typing status words" || echo "nothing to commit"
+          git pull --rebase --autostash origin main
+          git push origin HEAD:main
+
+      - name: Trigger APK build
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run android-build.yml --ref main
