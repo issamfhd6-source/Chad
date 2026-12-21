@@ -69,6 +69,7 @@ private val CC_AGENTS = listOf(
 class ChatActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        System.setProperty("http.keepAlive", "false")
         setContent {
             MaterialTheme {
                 CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
@@ -95,7 +96,7 @@ private fun ccSave(p: SharedPreferences, list: List<CcMsg>) {
     p.edit().putString("chat_history", a.toString()).apply()
 }
 
-private fun ccCall(base: String, prompt: String, agent: String, history: List<Pair<String, String>>): CcMsg {
+private fun ccCallOnce(base: String, prompt: String, agent: String, history: List<Pair<String, String>>): CcMsg {
     return try {
         val root = base.trim().trimEnd('/').replace(Regex("/api/.*$"), "")
         val arr = JSONArray()
@@ -103,6 +104,7 @@ private fun ccCall(base: String, prompt: String, agent: String, history: List<Pa
         val body = JSONObject().put("prompt", prompt).put("agent", agent).put("history", arr)
         val c = URL("$root/api/agent").openConnection() as HttpURLConnection
         c.requestMethod = "POST"
+        c.setRequestProperty("Connection", "close")
         c.connectTimeout = 20000
         c.readTimeout = 90000
         c.doOutput = true
@@ -241,4 +243,13 @@ private fun CcChatScreen() {
             Button(onClick = { send() }, enabled = !busy) { Text("إرسال") }
         }
     }
+}
+
+private fun ccCall(base: String, prompt: String, agent: String, history: List<Pair<String, String>>): CcMsg {
+    var r = ccCallOnce(base, prompt, agent, history)
+    if (r.meta == "خطأ" && r.text.startsWith("تعذر الاتصال")) {
+        Thread.sleep(700)
+        r = ccCallOnce(base, prompt, agent, history)
+    }
+    return r
 }
