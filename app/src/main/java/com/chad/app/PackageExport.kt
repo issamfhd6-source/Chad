@@ -2,6 +2,12 @@ package com.chad.app
 
 import android.content.ContentValues
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import java.net.HttpURLConnection
+import java.net.URL
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
@@ -50,4 +56,49 @@ internal fun ccExportZip(ctx: Context, filesJson: String) {
     } catch (e: Exception) {
         Toast.makeText(ctx, "فشل الحفظ: " + e.message, Toast.LENGTH_LONG).show()
     }
+}
+
+internal fun ccPublish(ctx: Context, filesJson: String) {
+    val ui = Handler(Looper.getMainLooper())
+    Toast.makeText(ctx, "⏳ جاري إنشاء المستودع ورفع الملفات...", Toast.LENGTH_LONG).show()
+    Thread {
+        var msg = ""
+        var openUrl = ""
+        try {
+            val prefs = ctx.getSharedPreferences("chad_prefs", Context.MODE_PRIVATE)
+            val base = prefs.getString("worker_url", DEFAULT_WORKER_URL).orEmpty().trim()
+                .trimEnd('/').replace(Regex("/api/.*$"), "")
+            val body = JSONObject().put("name", "chad-app").put("files", JSONArray(filesJson))
+            val c = URL("$base/api/publish").openConnection() as HttpURLConnection
+            c.requestMethod = "POST"
+            c.setRequestProperty("Connection", "close")
+            c.setRequestProperty("X-CHAD-Key", CcAuth.key)
+            c.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            c.connectTimeout = 20000
+            c.readTimeout = 120000
+            c.doOutput = true
+            c.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+            val code = c.responseCode
+            val stream = if (code in 200..299) c.inputStream else c.errorStream
+            val txt = stream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            val j = JSONObject(txt)
+            if (j.optBoolean("success")) {
+                msg = "✅ تم رفع " + j.optInt("files") + " ملف. سيبدأ البناء تلقائياً."
+                openUrl = j.optString("actionsUrl")
+            } else {
+                msg = "فشل: " + j.optString("error", txt)
+            }
+        } catch (e: Exception) {
+            msg = "تعذر الاتصال: " + e.message
+        }
+        ui.post {
+            Toast.makeText(ctx, msg, Toast.LENGTH_LONG).show()
+            if (openUrl.isNotEmpty()) {
+                try {
+                    ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(openUrl)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                } catch (e: Exception) {
+                }
+            }
+        }
+    }.start()
 }

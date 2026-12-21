@@ -242,6 +242,19 @@ private fun CcBubble(m: CcMsg) {
             }
             if (m.pkg.isNotEmpty()) {
     val pkgCtx = LocalContext.current
+Text(
+    "🚀 ابنِ على GitHub",
+    fontSize = 13.sp,
+    color = Color.White,
+    fontWeight = FontWeight.Bold,
+    modifier = Modifier
+        .padding(top = 6.dp)
+        .clip(RoundedCornerShape(50))
+        .background(WaTeal)
+        .clickable { ccPublish(pkgCtx, m.pkg) }
+        .padding(horizontal = 14.dp, vertical = 7.dp)
+)
+
     Text(
         "📦 حفظ المشروع ZIP",
         fontSize = 13.sp,

@@ -1,4 +1,5 @@
 import base from "./index.js";
+import { handlePublish } from "./publish.js";
 import { guard } from "./guard.js";
 import { handleAgent, AGENT_NAMES } from "./agents.js";
 import { chatFailover, providerStatus } from "./providers.js";
@@ -43,6 +44,12 @@ export default {
   try { fb = await req.json(); } catch (e) {}
   const fr = await handleFix(fb, env);
   return J(fr, fr.success ? 200 : 500);
+}
+if (u.pathname === "/api/publish" && req.method === "POST") {
+  let pb = {};
+  try { pb = await req.json(); } catch (e) {}
+  const pr = await handlePublish(pb, env);
+  return J(pr, pr.success ? 200 : 500);
 }
 if (u.pathname === "/api/providers") {
       return J({ success: true, providers: providerStatus(env) });
