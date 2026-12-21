@@ -1,10 +1,11 @@
+import { PACKAGER_PROMPT_V2, buildQualityPackage } from "./quality.js";
 import { chatFailover } from "./providers.js";
 import { PACKAGER_PROMPT, buildPackage } from "./packager.js";
 const RULES = "Project CHAD A.V.S, package com.chad.app. Android minSdk 26, compileSdk 34, Kotlin 1.9.22, Compose BOM 2023.10.01, compiler ext 1.5.8, AGP 8.2.2, Gradle 8.2. Free services only. Never mention Google trademarks in UI text. Answer in clear Arabic, code in English. Prefer small patches; for big files propose a GitHub Actions generator workflow.";
 const SYSTEMS = {
   ANDROID_ARCHITECT: "You are a senior Android architect (Kotlin, Compose, Room, UI). " + RULES,
   MEDIA_AGENT: "You design image, audio and video generation flows and prompts. " + RULES,
-  PACKAGER_AGENT: PACKAGER_PROMPT + " " + RULES,
+  PACKAGER_AGENT: PACKAGER_PROMPT_V2,
   DEPLOY_AGENT: "You write GitHub Actions, Releases and Cloudflare deployment steps. " + RULES,
   QA_AGENT: "You review code and build logs: compile errors, security, performance, minSdk 26, RTL, APK size. Give exact fixes. " + RULES
 };
@@ -90,7 +91,7 @@ export async function handleAgent(body, env) {
   try {
     const out = await callLLM(env, messages);
     if (agent === "PACKAGER_AGENT") {
-  const pk = buildPackage(out.content, body.name);
+  const pk = await buildQualityPackage(env, out.content, body.name, prompt, body.project);
   return { success: true, task: "agent", agent, provider: out.provider, notice: out.notice || "", content: pk.summary, files: pk.files, name: pk.name };
 }
 return { success: true, task: "agent", agent, provider: out.provider, notice: out.notice || "", content: out.content };

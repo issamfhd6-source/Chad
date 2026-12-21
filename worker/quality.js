@@ -1,0 +1,528 @@
+import { scaffold } from "./packager.js";
+import { chatFailover } from "./providers.js";
+
+export const PACKAGER_PROMPT_V2 = [
+  "You generate a small, complete Android app in Kotlin with Jetpack Compose (Material3).",
+  "Output ONLY Kotlin source files. Gradle files, AndroidManifest and dependencies are generated automatically: NEVER output them.",
+  "Package: com.chad.generated. Put files under app/src/main/java/com/chad/generated/. The entry class must be MainActivity : ComponentActivity with setContent.",
+  "Max 5 files, each under 120 lines, complete code: no TODO, no placeholders, no '...'.",
+  "Use only Compose, Material3 and Kotlin coroutines. Optional libraries: navigation-compose, lifecycle viewmodel-compose, coil-compose, okhttp, gson, datastore-preferences.",
+  "Do NOT use Room, Hilt, Dagger, kapt, ksp, kotlinx.serialization, Firebase, Google Play services, XML layouts, AppCompat or any R.* resource (no R.string, R.drawable).",
+  "Prefer text or emoji instead of icons. If you need icons use only Icons.Default.* with common names (Add, Delete, Check, Close, Edit, Home, Settings, Search, Menu, ArrowBack, Favorite, Star, Refresh, Share, Info, Person).",
+  "Write every import explicitly. When using 'var x by remember { mutableStateOf(..) }' import androidx.compose.runtime.getValue and setValue.",
+  "Annotate with @OptIn(ExperimentalMaterial3Api::class) when using TopAppBar or other experimental Material3 APIs.",
+  "If the request is in Arabic, write the UI text in Arabic and wrap the content in CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl).",
+  "When a CURRENT PROJECT is given, output only the changed or new files with complete content.",
+  "Format EXACTLY for every file:\n=== FILE: path/to/file.kt ===\n<raw file content, no markdown fences>\n=== END ===",
+  "Write one short Arabic line before the files and 2-3 short Arabic notes after them."
+].join(" ");
+
+const STRIP = /"""[\s\S]*?"""|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])'|\/\*[\s\S]*?\*\/|\/\/[^\n]*/g;
+function strip(s) {
+  return String(s).replace(STRIP, " ");
+}
+
+const T = [];
+function add(kind, pkg, names) {
+  names.split(" ").forEach(function (n) { T.push([n, pkg + "." + n, kind]); });
+}
+add("s", "androidx.compose.runtime", "Composable State MutableState CompositionLocalProvider");
+add("ef", "androidx.compose.runtime", "collectAsState");
+add("f", "androidx.compose.runtime", "remember mutableStateOf mutableStateListOf mutableIntStateOf derivedStateOf LaunchedEffect DisposableEffect SideEffect rememberCoroutineScope rememberUpdatedState produceState");
+add("f", "androidx.compose.runtime.saveable", "rememberSaveable");
+add("s", "androidx.compose.ui", "Modifier Alignment");
+add("s", "androidx.compose.ui.graphics", "Color Brush");
+add("p", "androidx.compose.ui.unit", "dp sp");
+add("s", "androidx.compose.ui.unit", "LayoutDirection");
+add("s", "androidx.compose.ui.text", "TextStyle");
+add("s", "androidx.compose.ui.text.font", "FontWeight FontFamily");
+add("s", "androidx.compose.ui.text.style", "TextAlign TextOverflow TextDecoration");
+add("s", "androidx.compose.ui.text.input", "KeyboardType ImeAction PasswordVisualTransformation");
+add("s", "androidx.compose.ui.platform", "LocalContext LocalLayoutDirection");
+add("s", "androidx.compose.ui.layout", "ContentScale");
+add("e", "androidx.compose.ui.draw", "clip alpha shadow");
+add("s", "androidx.compose.foundation.text", "KeyboardOptions BasicTextField");
+add("s", "androidx.compose.foundation.text.selection", "SelectionContainer");
+add("e", "androidx.compose.foundation", "background clickable border verticalScroll horizontalScroll");
+add("s", "androidx.compose.foundation", "Image Canvas");
+add("f", "androidx.compose.foundation", "rememberScrollState isSystemInDarkTheme");
+add("e", "androidx.compose.foundation.layout", "fillMaxSize fillMaxWidth fillMaxHeight padding size height width wrapContentSize wrapContentWidth wrapContentHeight offset widthIn heightIn sizeIn aspectRatio");
+add("s", "androidx.compose.foundation.layout", "Column Row Box Spacer Arrangement PaddingValues");
+add("s", "androidx.compose.foundation.lazy", "LazyColumn LazyRow LazyListState");
+add("f", "androidx.compose.foundation.lazy", "items itemsIndexed rememberLazyListState");
+add("s", "androidx.compose.foundation.lazy.grid", "LazyVerticalGrid GridCells");
+add("s", "androidx.compose.foundation.shape", "RoundedCornerShape CircleShape");
+add("s", "androidx.compose.foundation.interaction", "MutableInteractionSource");
+add("s", "androidx.compose.material3", "Text Button OutlinedButton TextButton IconButton Icon Card ElevatedCard OutlinedCard Surface Scaffold TopAppBar CenterAlignedTopAppBar MaterialTheme OutlinedTextField TextField Checkbox Switch RadioButton Slider CircularProgressIndicator LinearProgressIndicator AlertDialog DropdownMenu DropdownMenuItem FloatingActionButton ExtendedFloatingActionButton NavigationBar NavigationBarItem Tab TabRow Divider SnackbarHost SnackbarHostState ExperimentalMaterial3Api ButtonDefaults CardDefaults ListItem BottomAppBar");
+add("f", "androidx.compose.material3", "lightColorScheme darkColorScheme");
+add("s", "androidx.activity", "ComponentActivity");
+add("f", "androidx.activity.compose", "setContent");
+add("s", "android.os", "Bundle");
+add("s", "android.content", "Context Intent SharedPreferences");
+add("s", "android.widget", "Toast");
+add("s", "android.net", "Uri");
+add("s", "android.util", "Log");
+add("f", "androidx.lifecycle.viewmodel.compose", "viewModel");
+add("s", "androidx.lifecycle", "ViewModel viewModelScope");
+add("ef", "androidx.lifecycle.compose", "collectAsStateWithLifecycle");
+add("ef", "kotlinx.coroutines", "launch");
+add("f", "kotlinx.coroutines", "delay withContext");
+add("s", "kotlinx.coroutines", "Dispatchers CoroutineScope");
+add("s", "kotlinx.coroutines.flow", "MutableStateFlow StateFlow Flow SharedFlow MutableSharedFlow");
+add("e", "kotlinx.coroutines.flow", "asStateFlow update");
+add("f", "kotlinx.coroutines.flow", "flow");
+add("s", "java.net", "URL HttpURLConnection");
+add("s", "java.util", "Date Locale UUID");
+add("s", "java.text", "SimpleDateFormat");
+add("s", "org.json", "JSONObject JSONArray");
+add("s", "java.io", "File");
+
+const M3 = new Set();
+T.forEach(function (r) {
+  if (r[1].indexOf("androidx.compose.material3.") === 0) M3.add(r[0]);
+});
+
+const CORE_ICONS = new Set(("Add ArrowBack ArrowDropDown ArrowForward Build Call Check CheckCircle Clear Close Create DateRange Delete Done Edit Email ExitToApp Face Favorite FavoriteBorder Home Info KeyboardArrowDown KeyboardArrowLeft KeyboardArrowRight KeyboardArrowUp List LocationOn Lock MailOutline Menu MoreVert Notifications Person Phone Place PlayArrow Refresh Search Send Settings Share ShoppingCart Star ThumbUp Warning AccountCircle AccountBox AddCircle Cancel").split(" "));
+
+const UNSUPPORTED = [
+  ["androidx.room.", "Room يحتاج kapt/ksp"],
+  ["dagger.", "Dagger غير مدعوم"],
+  ["javax.inject.", "حقن التبعيات غير مدعوم"],
+  ["androidx.hilt.", "Hilt غير مدعوم"],
+  ["kotlinx.serialization.", "يحتاج plugin غير مفعّل"],
+  ["com.google.firebase.", "Firebase غير مدعوم"],
+  ["com.google.android.gms.", "خدمات Google Play غير مدعومة"],
+  ["androidx.compose.material.icons.automirrored.", "غير متوفر بهذه النسخة"],
+  ["androidx.appcompat.", "AppCompat غير مدعوم"],
+  ["com.google.android.material.", "مكتبة Material Views غير مدعومة، استخدم material3"],
+  ["androidx.constraintlayout.", "XML layouts غير مدعومة"],
+  ["androidx.fragment.", "Fragments غير مدعومة"],
+  ["androidx.recyclerview.", "استخدم LazyColumn"],
+  ["androidx.paging.", "غير مدعوم"],
+  ["com.bumptech.", "استخدم coil"],
+  ["io.ktor.", "غير مدعوم"],
+  ["com.squareup.moshi.", "استخدم gson"],
+  ["androidx.camera.", "غير مدعوم"],
+  ["androidx.media3.", "غير مدعوم"],
+  ["org.koin.", "غير مدعوم"]
+];
+
+const DEP_MAP = [
+  ["androidx.navigation.", ["androidx.navigation:navigation-compose:2.7.5"]],
+  ["androidx.lifecycle.viewmodel.compose", ["androidx.lifecycle:lifecycle-viewmodel-compose:2.7.0"]],
+  ["androidx.lifecycle.compose", ["androidx.lifecycle:lifecycle-runtime-compose:2.7.0"]],
+  ["androidx.datastore.", ["androidx.datastore:datastore-preferences:1.0.0"]],
+  ["coil.", ["io.coil-kt:coil-compose:2.5.0"]],
+  ["okhttp3.", ["com.squareup.okhttp3:okhttp:4.12.0"]],
+  ["com.google.gson.", ["com.google.code.gson:gson:2.10.1"]],
+  ["retrofit2.", ["com.squareup.retrofit2:retrofit:2.9.0", "com.squareup.retrofit2:converter-gson:2.9.0", "com.google.code.gson:gson:2.10.1"]],
+  ["androidx.work.", ["androidx.work:work-runtime-ktx:2.8.1"]]
+];
+
+function usage(body, n, kind) {
+  const w = "(^|[^.\\w])" + n;
+  if (kind === "s") return new RegExp(w + "\\b").test(body);
+  if (kind === "f") return new RegExp(w + "\\s*[({<]").test(body);
+  if (kind === "e") return new RegExp("\\." + n + "\\s*[({<]").test(body);
+  if (kind === "p") return new RegExp("\\." + n + "\\b").test(body);
+  return new RegExp(w + "\\s*[({<]").test(body) || new RegExp("\\." + n + "\\s*[({<]").test(body);
+}
+
+function collectDeclared(src, set) {
+  const re = /\b(?:class|object|interface|fun|val|var|typealias)\s+(?:<[^>]*>\s*)?(?:[\w.]+\.)?(\w+)/g;
+  const s = strip(src);
+  let m;
+  while ((m = re.exec(s)) !== null) set.add(m[1]);
+}
+
+ function fixImports(src, declared) {
+  let lines = String(src).split("\n");
+  let m2 = 0;
+  lines = lines.map(function (l) {
+    const m = /^(\s*import\s+)androidx\.compose\.material\.(\w+|\*)(\s*)$/.exec(l);
+    if (m && (m[2] === "*" || M3.has(m[2]))) {
+      m2++;
+      return m[1] + "androidx.compose.material3." + m[2] + m[3];
+    }
+    return l;
+  });
+  const names = new Set();
+  const wild = new Set();
+  lines.forEach(function (l) {
+    const m = /^\s*import\s+([\w.]+)(\.\*)?(?:\s+as\s+(\w+))?\s*$/.exec(l);
+    if (!m) return;
+    if (m[2]) { wild.add(m[1]); return; }
+    names.add(m[3] || m[1].split(".").pop());
+  });
+  const body = strip(lines.filter(function (l) {
+    return !/^\s*(import|package)\s/.test(l) && !/^\s*@file:/.test(l);
+  }).join("\n"));
+  const need = [];
+  T.forEach(function (r) {
+    const name = r[0];
+    const path = r[1];
+    if (names.has(name)) return;
+    if (/^[A-Z]/.test(name) && declared.has(name)) return;
+    if (wild.has(path.slice(0, path.lastIndexOf(".")))) return;
+    if (!usage(body, name, r[2])) return;
+    if (need.indexOf(path) < 0) need.push(path);
+  });
+  let usedIcons = false;
+  const ire = /Icons\.(Default|Filled|Outlined|Rounded|Sharp|TwoTone)\.(\w+)/g;
+  let im;
+  while ((im = ire.exec(body)) !== null) {
+    usedIcons = true;
+    const style = im[1] === "Default" ? "filled" : im[1].toLowerCase();
+    const pk = "androidx.compose.material.icons." + style;
+    const p = pk + "." + im[2];
+    if (!names.has(im[2]) && !wild.has(pk) && need.indexOf(p) < 0) need.push(p);
+  }
+  if (usedIcons && !names.has("Icons") && !wild.has("androidx.compose.material.icons") && need.indexOf("androidx.compose.material.icons.Icons") < 0) {
+    need.push("androidx.compose.material.icons.Icons");
+  }
+  if (/\b(?:val|var)\s+\w+(?:\s*:[^=\n]+?)?\s+by\s+(?!lazy\b)/.test(body) && !names.has("getValue")) {
+    need.push("androidx.compose.runtime.getValue");
+  }
+  if (/\bvar\s+\w+(?:\s*:[^=\n]+?)?\s+by\s+(?!lazy\b)/.test(body) && !names.has("setValue")) {
+    need.push("androidx.compose.runtime.setValue");
+  }
+  if (need.length) {
+    let last = -1;
+    let pkgIdx = -1;
+    lines.forEach(function (l, i) {
+      if (/^\s*import\s/.test(l)) last = i;
+      if (/^\s*package\s/.test(l)) pkgIdx = i;
+    });
+    const addl = need.map(function (p) { return "import " + p; });
+    if (last >= 0) lines.splice.apply(lines, [last + 1, 0].concat(addl));
+    else lines.splice.apply(lines, [pkgIdx + 1, 0, ""].concat(addl));
+  }
+  let optin = 0;
+  if (/(^|[^.\w])(TopAppBar|CenterAlignedTopAppBar|MediumTopAppBar|LargeTopAppBar|ModalBottomSheet|ExposedDropdownMenuBox|SearchBar|DatePicker|TimePicker|FilterChip|AssistChip|SuggestionChip|InputChip|BottomSheetScaffold)\s*[({<]/.test(body) && !/OptIn\s*\(/.test(src)) {
+    lines.unshift("@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)");
+    optin = 1;
+  }
+  return { src: lines.join("\n"), added: need.length, m2: m2, optin: optin };
+}
+
+function cleanPath(p) {
+  const x = String(p).trim().replace(/[`'"*]/g, "").replace(/^\.?\/+/, "");
+  if (!x || x.indexOf("..") >= 0 || x.length > 140) return "";
+  return x;
+}
+
+function kotlinPath(f) {
+  const pm = /^\s*package\s+([\w.]+)/m.exec(f.content);
+  const pkg = pm ? pm[1] : "com.chad.generated";
+  const base = f.path.split("/").pop();
+  return "app/src/main/java/" + pkg.replace(/\./g, "/") + "/" + base;
+}
+
+function splitBlocks(text) {
+  const hdr = /^[ \t]*={2,}\s*FILE:\s*(.+?)\s*={2,}[ \t]*$/gm;
+  const marks = [];
+  let m;
+  while ((m = hdr.exec(text)) !== null) {
+    marks.push({ path: m[1], start: m.index, bodyStart: m.index + m[0].length });
+  }
+  const files = [];
+  let after = "";
+  for (let i = 0; i < marks.length; i++) {
+    const end = i + 1 < marks.length ? marks[i + 1].start : text.length;
+    let body = text.slice(marks[i].bodyStart, end);
+    const e = body.search(/^[ \t]*={2,}\s*END\s*={2,}[ \t]*$/m);
+    if (e >= 0) {
+      if (i === marks.length - 1) after = body.slice(e).replace(/^[ \t]*={2,}\s*END\s*={2,}[ \t]*/, "");
+      body = body.slice(0, e);
+    }
+    body = body.replace(/^\s*```[A-Za-z]*\r?\n/, "").replace(/\r?\n```\s*$/, "");
+    body = body.replace(/^\r?\n/, "").replace(/\s+$/, "") + "\n";
+    const p = cleanPath(marks[i].path);
+    if (p && files.length < 25) files.push({ path: p, content: body.slice(0, 60000) });
+  }
+  const before = marks.length ? text.slice(0, marks[0].start) : text;
+  return { files: files, notes: (before.trim() + "\n" + after.trim()).trim() };
+}
+
+function fromFences(text) {
+  const files = [];
+  if (!/class\s+MainActivity\b/.test(text)) return files;
+  const re = /```(?:kotlin|kt)?[ \t]*\r?\n([\s\S]*?)```/g;
+  let m;
+  while ((m = re.exec(text)) !== null) {
+    const code = m[1];
+    if (!/ComponentActivity|@Composable/.test(code)) continue;
+    const cm = /class\s+(\w+)/.exec(code);
+    const nm = (/class\s+MainActivity\b/.test(code) ? "MainActivity" : (cm ? cm[1] : "File" + (files.length + 1))) + ".kt";
+    files.push({ path: nm, content: code });
+  }
+  return files;
+}
+
+function addFiles(map, list) {
+  (list || []).forEach(function (f) {
+    if (!f || typeof f.path !== "string" || map.size > 40) return;
+    const content = String(f.content || "");
+    if (/\.kt$/.test(f.path)) {
+      let c = content;
+      if (!/^\s*package\s+[\w.]+/m.test(c)) c = "package com.chad.generated\n\n" + c;
+      const p = kotlinPath({ path: f.path, content: c });
+      map.set(p, { path: p, content: c });
+    } else if (/^app\/src\/main\/res\/values\/[\w.-]+\.xml$/.test(f.path)) {
+      map.set(f.path, { path: f.path, content: content });
+    }
+  });
+}
+
+function finalize(map, report) {
+  const declared = new Set();
+  map.forEach(function (f) {
+    if (/\.kt$/.test(f.path)) collectDeclared(f.content, declared);
+  });
+  const out = [];
+  map.forEach(function (f) {
+    if (/\.kt$/.test(f.path)) {
+      const r = fixImports(f.content, declared);
+      f.content = r.src;
+      report.imports += r.added;
+      report.m2 += r.m2;
+      report.optin += r.optin;
+    }
+    out.push(f);
+  });
+  return out;
+}
+
+function staticIssues(files) {
+  const out = [];
+  const kt = files.filter(function (f) { return /\.kt$/.test(f.path); });
+  const seen = {};
+  let hasMain = false;
+  kt.forEach(function (f) {
+    const clean = strip(f.content);
+    [["{", "}"], ["(", ")"], ["[", "]"]].forEach(function (p) {
+      const a = clean.split(p[0]).length - 1;
+      const b = clean.split(p[1]).length - 1;
+      if (a !== b) out.push(f.path + ": عدد الأقواس " + p[0] + p[1] + " غير متوازن (" + a + " مقابل " + b + ")");
+    });
+    if (/class\s+MainActivity\b/.test(clean)) hasMain = true;
+    if (/(^|[^.\w])R\.(string|drawable|mipmap|layout|color|id|style|dimen|raw|font|array|xml)\.\w+/.test(clean)) {
+      out.push(f.path + ": يستخدم موارد R.* ولا توجد موارد. استخدم نصاً مباشراً");
+    }
+    f.content.split("\n").forEach(function (l) {
+      const m = /^\s*import\s+([\w.]+)/.exec(l);
+      if (!m) return;
+      const imp = m[1];
+      for (let i = 0; i < UNSUPPORTED.length; i++) {
+        if (imp.indexOf(UNSUPPORTED[i][0]) === 0) {
+          out.push(f.path + ": الاستيراد " + imp + " غير مدعوم (" + UNSUPPORTED[i][1] + ")");
+          return;
+        }
+      }
+      if (/^androidx\.compose\.material\.(?!icons\.)/.test(imp)) {
+        out.push(f.path + ": الاستيراد " + imp + " من Material2. استخدم material3");
+      }
+    });
+    const pm = /^\s*package\s+([\w.]+)/m.exec(f.content);
+    const pkg = pm ? pm[1] : "";
+    const re = /^\s*(?:(?:public|internal|private|data|enum|sealed|open|abstract|annotation)\s+)*(?:class|object|interface)\s+(\w+)/gm;
+    let m2;
+    while ((m2 = re.exec(clean)) !== null) {
+      const k = pkg + "." + m2[1];
+      if (seen[k] && seen[k] !== f.path) out.push("تكرار تعريف " + m2[1] + " في " + seen[k] + " و " + f.path);
+      else seen[k] = f.path;
+    }
+  });
+  if (kt.length && !hasMain) out.push("لا يوجد صنف MainActivity : ComponentActivity");
+  return out.filter(function (x, i) { return out.indexOf(x) === i; });
+}
+
+function detectActivities(kt) {
+  const acts = [];
+  kt.forEach(function (f) {
+    const clean = strip(f.content);
+    const pm = /^\s*package\s+([\w.]+)/m.exec(f.content);
+    const pkg = pm ? pm[1] : "com.chad.generated";
+    const re = /class\s+(\w+)[^{=]*?:\s*(?:\w+\.)*(?:ComponentActivity|Activity)\s*\(/g;
+    let m;
+    while ((m = re.exec(clean)) !== null) acts.push({ cls: m[1], pkg: pkg, main: false });
+  });
+  let mi = -1;
+  acts.forEach(function (a, i) { if (a.cls === "MainActivity" && mi < 0) mi = i; });
+  if (mi < 0 && acts.length) mi = 0;
+  if (mi >= 0) acts[mi].main = true;
+  return acts;
+}
+
+function depsFor(kt) {
+  const set = new Set();
+  let icons = false;
+  let ext = false;
+  kt.forEach(function (f) {
+    f.content.split("\n").forEach(function (l) {
+      const m = /^\s*import\s+([\w.]+)/.exec(l);
+      if (!m) return;
+      const imp = m[1];
+      DEP_MAP.forEach(function (d) {
+        if (imp.indexOf(d[0]) === 0) d[1].forEach(function (x) { set.add(x); });
+      });
+      const im = /^androidx\.compose\.material\.icons\.(filled|outlined|rounded|sharp|twotone)\.(\w+)$/.exec(imp);
+      if (im) {
+        icons = true;
+        if (im[1] !== "filled" || !CORE_ICONS.has(im[2])) ext = true;
+      }
+      if (/^androidx\.compose\.material\.icons\.Icons$/.test(imp)) icons = true;
+    });
+  });
+  if (icons) set.add("androidx.compose.material:material-icons-core");
+  if (ext) set.add("androidx.compose.material:material-icons-extended");
+  return Array.from(set).sort();
+}
+
+function buildGradle(pkg, deps) {
+  const L = [
+    "plugins {",
+    '    id("com.android.application")',
+    '    id("org.jetbrains.kotlin.android")',
+    "}",
+    "",
+    "android {",
+    '    namespace = "' + pkg + '"',
+    "    compileSdk = 34",
+    "    defaultConfig {",
+    '        applicationId = "' + pkg + '"',
+    "        minSdk = 26",
+    "        targetSdk = 34",
+    "        versionCode = 1",
+    '        versionName = "1.0"',
+    "    }",
+    "    buildTypes {",
+    "        release { isMinifyEnabled = false }",
+    "    }",
+    "    compileOptions {",
+    "        sourceCompatibility = JavaVersion.VERSION_17",
+    "        targetCompatibility = JavaVersion.VERSION_17",
+    "    }",
+    '    kotlinOptions { jvmTarget = "17" }',
+    "    buildFeatures { compose = true }",
+    '    composeOptions { kotlinCompilerExtensionVersion = "1.5.8" }',
+    "}",
+    "",
+    "dependencies {",
+    '    implementation(platform("androidx.compose:compose-bom:2023.10.01"))',
+    '    implementation("androidx.compose.ui:ui")',
+    '    implementation("androidx.compose.ui:ui-tooling-preview")',
+    '    implementation("androidx.compose.material3:material3")',
+    '    implementation("androidx.activity:activity-compose:1.8.2")',
+    '    implementation("androidx.core:core-ktx:1.12.0")',
+    '    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.7.0")',
+    '    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3")'
+  ];
+  deps.forEach(function (d) { L.push('    implementation("' + d + '")'); });
+  L.push('    debugImplementation("androidx.compose.ui:ui-tooling")');
+  L.push("}");
+  return L.join("\n") + "\n";
+}
+
+function esc(s) {
+  return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;");
+}
+
+function buildManifest(appPkg, acts, label, net) {
+  const L = ['<?xml version="1.0" encoding="utf-8"?>', '<manifest xmlns:android="http://schemas.android.com/apk/res/android">'];
+  if (net) L.push('    <uses-permission android:name="android.permission.INTERNET" />');
+  L.push("    <application");
+  L.push('        android:label="' + esc(label) + '"');
+  L.push('        android:theme="@android:style/Theme.Material.Light.NoActionBar"');
+  L.push('        android:supportsRtl="true">');
+  acts.forEach(function (a) {
+    const nm = a.pkg === appPkg ? "." + a.cls : a.pkg + "." + a.cls;
+    L.push('        <activity android:name="' + nm + '" android:exported="' + (a.main ? "true" : "false") + '">');
+    if (a.main) {
+      L.push("            <intent-filter>");
+      L.push('                <action android:name="android.intent.action.MAIN" />');
+      L.push('                <category android:name="android.intent.category.LAUNCHER" />');
+      L.push("            </intent-filter>");
+    }
+    L.push("        </activity>");
+  });
+  L.push("    </application>");
+  L.push("</manifest>");
+  return L.join("\n") + "\n";
+}
+
+function safeName(n) {
+  const s = String(n || "").replace(/[^A-Za-z0-9_-]/g, "").slice(0, 30);
+  return s || "ChadProject";
+}
+
+export async function buildQualityPackage(env, text, nameIn, prompt, existing) {
+  const name = safeName(nameIn);
+  const raw = String(text || "");
+  let parsed = splitBlocks(raw);
+  if (!parsed.files.length) {
+    const fb = fromFences(raw);
+    if (fb.length) parsed = { files: fb, notes: raw.replace(/```[\s\S]*?```/g, "").trim() };
+  }
+  if (!parsed.files.length) return { name: name, files: [], summary: raw };
+
+  const map = new Map();
+  addFiles(map, Array.isArray(existing) ? existing : []);
+  addFiles(map, parsed.files);
+
+  const report = { imports: 0, m2: 0, optin: 0 };
+  let files = finalize(map, report);
+  let issues = staticIssues(files);
+  let repairs = 0;
+
+  for (let round = 0; round < 2 && issues.length; round++) {
+    try {
+      let ctx = "ORIGINAL REQUEST:\n" + String(prompt || "").slice(0, 1500) +
+        "\n\nPROBLEMS TO FIX:\n- " + issues.slice(0, 12).join("\n- ") + "\n\nCURRENT FILES:\n";
+      let total = 0;
+      files.forEach(function (f) {
+        if (!/\.kt$/.test(f.path) || total > 20000) return;
+        total += f.content.length;
+        ctx += "=== FILE: " + f.path + " ===\n" + f.content + "\n=== END ===\n";
+      });
+      const r = await chatFailover(env, [
+        { role: "system", content: PACKAGER_PROMPT_V2 + " You are now FIXING the files below so they compile. Output only the files you changed, with complete content, in the same format." },
+        { role: "user", content: ctx }
+      ]);
+      const p = splitBlocks(r.content);
+      if (!p.files.length) break;
+      addFiles(map, p.files);
+      files = finalize(map, report);
+      issues = staticIssues(files);
+      repairs++;
+    } catch (e) {
+      break;
+    }
+  }
+
+  const kt = files.filter(function (f) { return /\.kt$/.test(f.path); });
+  const res = files.filter(function (f) { return !/\.kt$/.test(f.path); });
+  const acts = detectActivities(kt);
+  let appPkg = "com.chad.generated";
+  acts.forEach(function (a) { if (a.main) appPkg = a.pkg; });
+  const allKt = kt.map(function (f) { return f.content; }).join("\n");
+  const net = /HttpURLConnection|URL\(|okhttp3|retrofit2|import coil\./.test(allKt);
+  const final = kt.concat(res, [
+    { path: "app/build.gradle.kts", content: buildGradle(appPkg, depsFor(kt)) },
+    { path: "app/src/main/AndroidManifest.xml", content: buildManifest(appPkg, acts, name, net) }
+  ], scaffold(name));
+
+  const notes = parsed.notes ? parsed.notes + "\n\n" : "";
+  const list = final.map(function (f) { return "- " + f.path; }).join("\n");
+  let q = "";
+  if (report.imports || report.m2 || report.optin) {
+    q += "\n\n🛠️ فحص الجودة: أُضيف " + report.imports + " استيراد ناقص" +
+      (report.m2 ? "، وحُوّل " + report.m2 + " استيراد إلى Material3" : "") +
+      (report.optin ? "، وأُضيف OptIn" : "") + " تلقائياً.";
+  }
+  if (repairs) q += "\n🤖 أُجريت " + repairs + " مراجعة بالذكاء الصنعي لإصلاح مشاكل مكتشفة.";
+  if (issues.length) q += "\n⚠️ ملاحظات متبقية (قد تسبب فشل البناء، وسيحاول الإصلاح التلقائي):\n- " + issues.slice(0, 4).join("\n- ");
+  const summary = notes + "📦 المشروع جاهز: " + final.length + " ملف\n" + list + q +
+    "\n\nاضغط «حفظ المشروع ZIP» أو «🚀 ابنِ على GitHub».";
+  return { name: name, files: final, summary: summary };
+}

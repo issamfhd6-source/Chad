@@ -48,7 +48,7 @@ function splitBlocks(text) {
   return { files: files, notes: (before.trim() + "\n" + after.trim()).trim() };
 }
 
-function scaffold(name) {
+export function scaffold(name) {
   const wf = BUILD_WF;
   const settings = [
     "pluginManagement {",
