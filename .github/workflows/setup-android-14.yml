@@ -134,13 +134,39 @@ jobs:
           }
           EOF_K
 
+      - name: Write key dialog snippet
+        run: |
+          cat > /tmp/dialog.kt <<'EOF_D'
+          var keyDialog by remember { mutableStateOf(false) }
+          if (keyDialog) {
+              var tmp by remember { mutableStateOf(CcAuth.key) }
+              AlertDialog(
+                  onDismissRequest = { keyDialog = false },
+                  title = { Text("مفتاح الوصول") },
+                  text = {
+                      OutlinedTextField(
+                          value = tmp,
+                          onValueChange = { tmp = it },
+                          singleLine = true,
+                          placeholder = { Text("الصق المفتاح هنا") }
+                      )
+                  },
+                  confirmButton = {
+                      TextButton(onClick = { ccSaveKey(ctx, tmp.trim()); keyDialog = false }) { Text("حفظ") }
+                  },
+                  dismissButton = {
+                      TextButton(onClick = { keyDialog = false }) { Text("إلغاء") }
+                  }
+              )
+          }
+          EOF_D
+
       - name: Patch app sources
         run: |
           python3 - <<'EOF_PY'
           import re, os
           base = "app/src/main/java/com/chad/app/"
 
-          # 1) make sure both activities call ccSeedUrl(this)
           for name in ("ChatActivity.kt", "MainActivity.kt"):
               p = base + name
               if not os.path.isfile(p):
@@ -151,7 +177,6 @@ jobs:
                   open(p, "w", encoding="utf-8").write(s)
                   print(name, ": seed added")
 
-          # 2) ChatActivity: header + menu item + dialog
           p = base + "ChatActivity.kt"
           s = open(p, encoding="utf-8").read()
           if "X-CHAD-Key" in s:
@@ -168,32 +193,8 @@ jobs:
               s = s.replace(a, a + "\nimport androidx.compose.material3.AlertDialog\nimport androidx.compose.material3.OutlinedTextField\nimport androidx.compose.material3.TextButton", 1)
               a = "var menu by remember { mutableStateOf(false) }"
               need(a in s, "menu state anchor")
-              dialog = '''
-
-              var keyDialog by remember { mutableStateOf(false) }
-              if (keyDialog) {
-                  var tmp by remember { mutableStateOf(CcAuth.key) }
-                  AlertDialog(
-                      onDismissRequest = { keyDialog = false },
-                      title = { Text("مفتاح الوصول") },
-                      text = {
-                          OutlinedTextField(
-                              value = tmp,
-                              onValueChange = { tmp = it },
-                              singleLine = true,
-                              placeholder = { Text("الصق المفتاح هنا") }
-                          )
-                      },
-                      confirmButton = {
-                          TextButton(onClick = { ccSaveKey(ctx, tmp.trim()); keyDialog = false }) { Text("حفظ") }
-                      },
-                      dismissButton = {
-                          TextButton(onClick = { keyDialog = false }) { Text("إلغاء") }
-                      }
-                  )
-              }
-'''
-              s = s.replace(a, a + dialog, 1)
+              dialog = open("/tmp/dialog.kt", encoding="utf-8").read()
+              s = s.replace(a, a + "\n\n" + dialog, 1)
               m = re.search(r'DropdownMenuItem\(\s*text = \{ Text\("مسح المحادثة"\) \}', s)
               need(m, "menu item anchor")
               item = 'DropdownMenuItem(text = { Text("مفتاح الوصول") }, onClick = { menu = false; keyDialog = true })\n'
@@ -201,7 +202,6 @@ jobs:
               open(p, "w", encoding="utf-8").write(s)
               print("ChatActivity: patched")
 
-          # 3) other POST requests to the worker (tools screen)
           total = 0
           for name in ("Helpers.kt", "MainActivity.kt"):
               p = base + name
