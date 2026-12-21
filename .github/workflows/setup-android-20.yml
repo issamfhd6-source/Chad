@@ -1,0 +1,358 @@
+name: Stable Signing (setup-android-20)
+on:
+  workflow_dispatch:
+    inputs:
+      regenerate:
+        description: "أنشئ مفتاحاً جديداً (يغيّر التوقيع!)"
+        type: boolean
+        default: false
+permissions:
+  contents: write
+  actions: write
+  id-token: write
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.GH_PUBLISH_TOKEN }}
+
+      - name: Write worker/keystore.js
+        run: |
+          cat > worker/keystore.js <<'EOF_K'
+          const ISS = "https://token.actions.githubusercontent.com";
+          let JWKS = null;
+          let JWKS_AT = 0;
+          let OWNER = "";
+
+          function b64u(s) {
+            s = String(s).replace(/-/g, "+").replace(/_/g, "/");
+            while (s.length % 4) s += "=";
+            const bin = atob(s);
+            const out = new Uint8Array(bin.length);
+            for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+            return out;
+          }
+
+          function jpart(s) {
+            return JSON.parse(new TextDecoder().decode(b64u(s)));
+          }
+
+          async function jwks(force) {
+            if (!force && JWKS && Date.now() - JWKS_AT < 3600000) return JWKS;
+            const r = await fetch(ISS + "/.well-known/jwks");
+            if (!r.ok) throw new Error("jwks " + r.status);
+            JWKS = await r.json();
+            JWKS_AT = Date.now();
+            return JWKS;
+          }
+
+          async function verify(token) {
+            const parts = String(token).split(".");
+            if (parts.length !== 3) throw new Error("bad token");
+            const header = jpart(parts[0]);
+            const claims = jpart(parts[1]);
+            if (header.alg !== "RS256") throw new Error("bad alg");
+            let set = await jwks(false);
+            let jwk = (set.keys || []).filter(function (k) { return k.kid === header.kid; })[0];
+            if (!jwk) {
+              set = await jwks(true);
+              jwk = (set.keys || []).filter(function (k) { return k.kid === header.kid; })[0];
+            }
+            if (!jwk) throw new Error("unknown key");
+            const key = await crypto.subtle.importKey(
+              "jwk",
+              { kty: jwk.kty, n: jwk.n, e: jwk.e, alg: "RS256", ext: true },
+              { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" },
+              false,
+              ["verify"]
+            );
+            const ok = await crypto.subtle.verify(
+              "RSASSA-PKCS1-v1_5",
+              key,
+              b64u(parts[2]),
+              new TextEncoder().encode(parts[0] + "." + parts[1])
+            );
+            if (!ok) throw new Error("bad signature");
+            const now = Math.floor(Date.now() / 1000);
+            if (claims.iss !== ISS) throw new Error("bad issuer");
+            const aud = Array.isArray(claims.aud) ? claims.aud : [claims.aud];
+            if (aud.indexOf("chad-brain") < 0) throw new Error("bad audience");
+            if (!claims.exp || claims.exp < now) throw new Error("expired");
+            return claims;
+          }
+
+          async function getOwner(env) {
+            if (OWNER) return OWNER;
+            if (env.GH_OWNER) {
+              OWNER = String(env.GH_OWNER).toLowerCase();
+              return OWNER;
+            }
+            const r = await fetch("https://api.github.com/user", {
+              headers: {
+                Authorization: "Bearer " + env.GH_PUBLISH_TOKEN,
+                Accept: "application/vnd.github+json",
+                "User-Agent": "chad-brain"
+              }
+            });
+            if (!r.ok) throw new Error("owner " + r.status);
+            const j = await r.json();
+            OWNER = String(j.login || "").toLowerCase();
+            return OWNER;
+          }
+
+          export async function handleKeystore(req, env) {
+            const auth = req.headers.get("Authorization") || "";
+            const token = auth.replace(/^Bearer\s+/i, "");
+            if (!token) return { success: false, error: "unauthorized" };
+            let claims;
+            try {
+              claims = await verify(token);
+            } catch (e) {
+              return { success: false, error: "رمز GitHub غير صالح" };
+            }
+            let owner;
+            try {
+              owner = await getOwner(env);
+            } catch (e) {
+              return { success: false, error: "تعذر تحديد صاحب الحساب" };
+            }
+            const repo = String(claims.repository || "").toLowerCase();
+            const re = new RegExp("^" + owner.replace(/[^a-z0-9-]/g, "") + "/(chad-app-[a-z0-9-]+|chad)$");
+            const allowed =
+              String(claims.repository_owner || "").toLowerCase() === owner &&
+              re.test(repo) &&
+              claims.ref === "refs/heads/main";
+            if (!allowed) return { success: false, error: "هذا المستودع غير مصرّح له" };
+            if (!env.KEYSTORE_B64 || !env.KEYSTORE_PASS) {
+              return { success: false, error: "مفتاح التوقيع لم يُنشأ بعد. شغّل setup-android-20." };
+            }
+            return { success: true, keystore: env.KEYSTORE_B64, pass: env.KEYSTORE_PASS, alias: "chad" };
+          }
+          EOF_K
+          node --check worker/keystore.js || true
+
+      - name: Patch guard.js and entry.js
+        run: |
+          python3 - <<'EOF_PY'
+          p = "worker/guard.js"
+          s = open(p, encoding="utf-8").read()
+          if "/api/keystore" in s:
+              print("guard: already patched")
+          else:
+              a = 'if (u.pathname === "/api/health") return null;'
+              assert a in s, "guard anchor not found"
+              s = s.replace(a, a + '\n  if (u.pathname === "/api/keystore") return null;', 1)
+              open(p, "w", encoding="utf-8").write(s)
+              print("guard: patched")
+
+          p = "worker/entry.js"
+          s = open(p, encoding="utf-8").read()
+          if "handleKeystore" in s:
+              print("entry: already patched")
+          else:
+              a = 'import base from "./index.js";'
+              assert a in s, "import anchor not found"
+              s = s.replace(a, a + '\nimport { handleKeystore } from "./keystore.js";', 1)
+              a = 'if (u.pathname === "/api/providers") {'
+              assert a in s, "route anchor not found"
+              route = ('if (u.pathname === "/api/keystore") {\n'
+                       '  const kr = await handleKeystore(req, env);\n'
+                       '  return J(kr, kr.success ? 200 : 403);\n'
+                       '}\n')
+              s = s.replace(a, route + a, 1)
+              open(p, "w", encoding="utf-8").write(s)
+              print("entry: patched")
+          EOF_PY
+          node --check worker/entry.js || true
+
+      - name: Write build workflow template for generated projects
+        run: |
+          cat > /tmp/build.yml <<'EOF_Y'
+          name: Build APK
+          on:
+            push:
+            workflow_dispatch:
+          permissions:
+            contents: read
+            id-token: write
+          jobs:
+            build:
+              runs-on: ubuntu-latest
+              steps:
+                - uses: actions/checkout@v4
+                - uses: actions/setup-java@v4
+                  with:
+                    distribution: temurin
+                    java-version: "17"
+                - uses: android-actions/setup-android@v3
+                  with:
+                    packages: "platform-tools"
+                - name: Install SDK
+                  run: |
+                    yes | sdkmanager --licenses > /dev/null || true
+                    sdkmanager "platforms;android-34" "build-tools;34.0.0"
+                - uses: gradle/actions/setup-gradle@v4
+                  with:
+                    gradle-version: "8.2"
+                - run: gradle assembleDebug --no-daemon --stacktrace
+                - name: Sign with the stable CHAD key
+                  continue-on-error: true
+                  run: |
+                    APK=$(ls app/build/outputs/apk/debug/*.apk | head -n 1)
+                    TOKEN=$(curl -sf -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=chad-brain" | jq -r .value)
+                    curl -sf -H "Authorization: Bearer $TOKEN" https://chad-brain.issamfhd6.workers.dev/api/keystore -o ks.json
+                    jq -r .keystore ks.json | base64 -d > ks.p12
+                    jq -r .pass ks.json > pass.txt
+                    "$ANDROID_HOME/build-tools/34.0.0/apksigner" sign --ks ks.p12 --ks-pass file:pass.txt --ks-key-alias chad --out signed.apk "$APK"
+                    mv -f signed.apk "$APK"
+                    rm -f ks.json ks.p12 pass.txt
+                    echo "signed with stable key"
+                - uses: actions/upload-artifact@v4
+                  with:
+                    name: app-debug
+                    path: app/build/outputs/apk/debug/*.apk
+          EOF_Y
+          python3 - <<'EOF_PY'
+          import json, re
+          y = open("/tmp/build.yml", encoding="utf-8").read()
+          open("worker/buildwf.js", "w", encoding="utf-8").write("export const BUILD_WF = " + json.dumps(y) + ";\n")
+          p = "worker/packager.js"
+          s = open(p, encoding="utf-8").read()
+          if "BUILD_WF" in s:
+              print("packager: already patched")
+          else:
+              s, n = re.subn(r'const wf = \[[\s\S]*?\]\.join\("\\n"\);', lambda m: "const wf = BUILD_WF;", s, count=1)
+              assert n == 1, "wf block not found in packager.js"
+              s = 'import { BUILD_WF } from "./buildwf.js";\n' + s
+              open(p, "w", encoding="utf-8").write(s)
+              print("packager: patched")
+          EOF_PY
+          node --check worker/packager.js || true
+          grep -n "BUILD_WF" worker/packager.js
+
+      - name: Write sign-chad.yml
+        run: |
+          mkdir -p .github/workflows
+          cat > .github/workflows/sign-chad.yml <<'EOF_S'
+          name: Sign CHAD APK
+          on:
+            workflow_run:
+              workflows: ["Build CHAD APK"]
+              types: [completed]
+            workflow_dispatch:
+          permissions:
+            contents: read
+            actions: read
+            id-token: write
+          jobs:
+            sign:
+              if: @@{ github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success' }}
+              runs-on: ubuntu-latest
+              steps:
+                - uses: actions/setup-java@v4
+                  with:
+                    distribution: temurin
+                    java-version: "17"
+                - uses: android-actions/setup-android@v3
+                  with:
+                    packages: "platform-tools"
+                - name: Install build-tools
+                  run: |
+                    yes | sdkmanager --licenses > /dev/null || true
+                    sdkmanager "build-tools;34.0.0"
+                - name: Download debug APK
+                  env:
+                    GH_TOKEN: @@{ github.token }}
+                    RUN_ID: @@{ github.event.workflow_run.id }}
+                  run: |
+                    if [ -z "$RUN_ID" ]; then
+                      RUN_ID=$(gh run list -R "$GITHUB_REPOSITORY" --workflow android-build.yml --status success --limit 1 --json databaseId -q '.[0].databaseId')
+                    fi
+                    echo "build run: $RUN_ID"
+                    mkdir in
+                    gh run download "$RUN_ID" -R "$GITHUB_REPOSITORY" -n CHAD-debug -D in
+                    find in -name "*.apk"
+                - name: Sign
+                  run: |
+                    APK=$(find in -name "*.apk" | head -n 1)
+                    TOKEN=$(curl -sf -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=chad-brain" | jq -r .value)
+                    curl -sf -H "Authorization: Bearer $TOKEN" https://chad-brain.issamfhd6.workers.dev/api/keystore -o ks.json
+                    jq -r .keystore ks.json | base64 -d > ks.p12
+                    jq -r .pass ks.json > pass.txt
+                    mkdir out
+                    "$ANDROID_HOME/build-tools/34.0.0/apksigner" sign --ks ks.p12 --ks-pass file:pass.txt --ks-key-alias chad --out out/CHAD-signed.apk "$APK"
+                    rm -f ks.json ks.p12 pass.txt
+                    "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --print-certs out/CHAD-signed.apk | grep -i "SHA-256"
+                - uses: actions/upload-artifact@v4
+                  with:
+                    name: CHAD-signed
+                    path: out/*.apk
+          EOF_S
+          sed -i 's/@@{/\x24{{/g' .github/workflows/sign-chad.yml
+          grep -n "if:\|GH_TOKEN\|RUN_ID:" .github/workflows/sign-chad.yml
+
+      - name: Commit
+        run: |
+          git config user.name "chad-bot"
+          git config user.email "bot@users.noreply.github.com"
+          git add worker .github/workflows/sign-chad.yml
+          git commit -m "Phase 9: stable signing via OIDC" || echo "nothing to commit"
+          git pull --rebase --autostash origin main
+          git push origin HEAD:main
+
+      - name: Deploy
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Create signing key once
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          REGEN: ${{ inputs.regenerate }}
+        run: |
+          LIST=$(npx --yes wrangler secret list --format json 2>&1 || true)
+          if ! echo "$LIST" | grep -q '\['; then
+            echo "❌ تعذر قراءة قائمة الأسرار:"
+            echo "$LIST" | head -n 8
+            exit 1
+          fi
+          if echo "$LIST" | grep -q 'KEYSTORE_B64' && [ "$REGEN" != "true" ]; then
+            echo "✅ مفتاح التوقيع موجود مسبقاً. لن يتم تغييره."
+            exit 0
+          fi
+          PASS=$(openssl rand -hex 16)
+          keytool -genkeypair -keystore ks.p12 -storetype PKCS12 -alias chad \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -storepass "$PASS" -keypass "$PASS" \
+            -dname "CN=CHAD A.V.S, O=CHAD, C=US"
+          base64 -w0 ks.p12 | npx --yes wrangler secret put KEYSTORE_B64
+          printf '%s' "$PASS" | npx --yes wrangler secret put KEYSTORE_PASS
+          rm -f ks.p12
+          echo "✅ تم إنشاء مفتاح التوقيع وتخزينه بالخادم"
+
+      - name: Smoke test
+        run: |
+          sleep 15
+          U=https://chad-brain.issamfhd6.workers.dev
+          echo "no token (expect 403):"
+          curl -s -o /dev/null -w "%{http_code}\n" $U/api/keystore
+          echo "forged token (expect 403):"
+          curl -s -o /dev/null -w "%{http_code}\n" -H "Authorization: Bearer aaa.bbb.ccc" $U/api/keystore
+          echo "real GitHub token from this repo:"
+          TOKEN=$(curl -sf -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=chad-brain" | jq -r .value)
+          curl -s -H "Authorization: Bearer $TOKEN" $U/api/keystore -o ks.json
+          jq -r '"success=" + (.success|tostring)' ks.json
+          jq -r .keystore ks.json | base64 -d > ks.p12
+          jq -r .pass ks.json > pass.txt
+          echo "keystore bytes: $(stat -c %s ks.p12)"
+          keytool -list -v -keystore ks.p12 -storepass "$(cat pass.txt)" | grep -E "Alias name|SHA256"
+          rm -f ks.json ks.p12 pass.txt
