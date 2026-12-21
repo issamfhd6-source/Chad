@@ -49,6 +49,8 @@ jobs:
             exit 0
           fi
           gh run view "$RUN_ID" --log-failed > /tmp/full.log 2>&1 || true
+          echo "run id: $RUN_ID | log lines: $(wc -l < /tmp/full.log)"
+          grep -m6 -iE "(e: |error:|went wrong)" /tmp/full.log || head -n 8 /tmp/full.log
           python3 - <<'EOF_PY'
           import re, os, json
           raw = open("/tmp/full.log", encoding="utf-8", errors="ignore").read().splitlines()
