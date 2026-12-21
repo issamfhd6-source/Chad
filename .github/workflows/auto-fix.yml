@@ -1,0 +1,121 @@
+name: CHAD Auto Fix
+on:
+  workflow_run:
+    workflows: ["Build CHAD APK"]
+    types: [completed]
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: write
+concurrency:
+  group: chad-autofix
+  cancel-in-progress: false
+jobs:
+  fix:
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'failure' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Guards and collect
+        id: g
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          N=$(git log -n 5 --pretty=%s | awk 'BEGIN{n=0;stop=0} {if(!stop && $0 ~ /^autofix:/){n++} else {stop=1}} END{print n}')
+          echo "consecutive autofix commits: $N"
+          if [ "$N" -ge 3 ]; then
+            echo "تم بلوغ حد 3 محاولات إصلاح. تدخّل يدوي مطلوب."
+            echo "skip=true" >> $GITHUB_OUTPUT
+            exit 0
+          fi
+          if [ "$EVENT" = "workflow_run" ]; then
+            if [ "$RUN_SHA" != "$(git rev-parse HEAD)" ]; then
+              echo "الفشل قديم (commit مختلف). تجاهل."
+              echo "skip=true" >> $GITHUB_OUTPUT
+              exit 0
+            fi
+          else
+            RUN_ID=$(gh run list --workflow android-build.yml --status failure --limit 1 --json databaseId -q '.[0].databaseId')
+          fi
+          if [ -z "$RUN_ID" ]; then
+            echo "لا يوجد بناء فاشل."
+            echo "skip=true" >> $GITHUB_OUTPUT
+            exit 0
+          fi
+          gh run view "$RUN_ID" --log-failed > /tmp/full.log 2>&1 || true
+          python3 - <<'EOF_PY'
+          import re, os, json
+          raw = open("/tmp/full.log", encoding="utf-8", errors="ignore").read().splitlines()
+          lines = [re.sub(r'^.*?\d{4}-\d\d-\d\dT[\d:.]+Z\s?', '', l) for l in raw]
+          key = re.compile(r'(^e: |error:|FAILED|went wrong|Unresolved|Execution failed|Could not|not found|Manifest merger)', re.I)
+          sel = [l for l in lines if key.search(l)][:70]
+          log = "\n".join(sel + ["--- tail ---"] + lines[-40:])[-7000:]
+          paths = []
+          for m in re.finditer(r'app/[A-Za-z0-9_./\-]+\.(?:kt|xml|kts)', "\n".join(lines)):
+              p = m.group(0)
+              if p.startswith("app/build/") or p in paths:
+                  continue
+              if os.path.isfile(p):
+                  paths.append(p)
+          if re.search(r'build\.gradle|Could not resolve|plugin|dependenc', log, re.I):
+              if os.path.isfile("app/build.gradle.kts") and "app/build.gradle.kts" not in paths:
+                  paths.append("app/build.gradle.kts")
+          files = [{"path": p, "content": open(p, encoding="utf-8").read()} for p in paths[:4]]
+          print("files:", [f["path"] for f in files])
+          if not files:
+              open("/tmp/skip", "w").write("1")
+          json.dump({"log": log, "files": files}, open("/tmp/req.json", "w"))
+          EOF_PY
+          if [ -f /tmp/skip ]; then
+            echo "لم أجد ملفات مصدر في السجل لإصلاحها."
+            echo "skip=true" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Ask the brain and apply
+        if: steps.g.outputs.skip != 'true'
+        run: |
+          curl -s -m 170 -X POST https://chad-brain.issamfhd6.workers.dev/api/fix \
+            -H "Content-Type: application/json" --data-binary @/tmp/req.json -o /tmp/res.json || echo '{}' > /tmp/res.json
+          python3 - <<'EOF_PY'
+          import json, os
+          try:
+              d = json.load(open("/tmp/res.json", encoding="utf-8"))
+          except Exception:
+              d = {}
+          print("provider:", d.get("provider"), "| success:", d.get("success"))
+          if not d.get("success") or not d.get("files"):
+              print("no fix:", d.get("error"))
+              raise SystemExit(0)
+          for f in d["files"]:
+              p = f["path"]
+              if not p.startswith("app/") or ".." in p:
+                  continue
+              os.makedirs(os.path.dirname(p), exist_ok=True)
+              open(p, "w", encoding="utf-8").write(f["content"])
+              print("patched", p)
+          open("/tmp/explain.txt", "w", encoding="utf-8").write((d.get("explanation") or "fix").replace("\n", " ")[:70])
+          EOF_PY
+
+      - name: Commit and rebuild
+        if: steps.g.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git config user.name "chad-bot"
+          git config user.email "bot@users.noreply.github.com"
+          git add -A app
+          if git diff --cached --quiet; then
+            echo "لا تغييرات للتطبيق. إيقاف."
+            exit 0
+          fi
+          MSG=$(tr -d '"`$\\' < /tmp/explain.txt)
+          git commit -m "autofix: $MSG"
+          git pull --rebase --autostash origin main
+          git push origin HEAD:main
+          gh workflow run android-build.yml --ref main
