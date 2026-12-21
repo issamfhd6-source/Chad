@@ -381,7 +381,15 @@ if (keyDialog) {
                             ctx.startActivity(Intent(ctx, MainActivity::class.java))
                         }
                     )
-                    DropdownMenuItem(text = { Text("مفتاح الوصول") }, onClick = { menu = false; keyDialog = true })
+                    DropdownMenuItem(text = { Text("🔧 أصلح بناء آخر مشروع") }, onClick = {
+    menu = false
+    msgs.add(CcMsg("assistant", "⏳ جاري فحص آخر بناء وإصلاحه...", "إصلاح"))
+    ccRepoFix(ctx) { r ->
+        msgs.add(CcMsg("assistant", r, "إصلاح"))
+        ccSave(prefs, msgs)
+    }
+})
+DropdownMenuItem(text = { Text("مفتاح الوصول") }, onClick = { menu = false; keyDialog = true })
 DropdownMenuItem(
                         text = { Text("مسح المحادثة") },
                         onClick = {
