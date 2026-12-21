@@ -1,0 +1,222 @@
+name: Keep-Alive Stream + Project Memory (setup-android-19)
+on: workflow_dispatch
+permissions:
+  contents: write
+  actions: write
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Write worker/memory.js
+        run: |
+          cat > worker/memory.js <<'EOF_M'
+          const SKIP = /^(\.github\/|settings\.gradle|build\.gradle\.kts|gradle\.properties|\.gitignore)/;
+
+          export function projectContext(project) {
+            if (!Array.isArray(project) || !project.length) return "";
+            const list = project.filter(function (f) { return f && typeof f.path === "string"; });
+            if (!list.length) return "";
+            let out =
+              "CURRENT PROJECT (the user is iterating on this project). Use it as context. " +
+              "If you output files, output ONLY changed or new files using the same === FILE: path === format, never repeat unchanged files.\n" +
+              "Files: " + list.map(function (f) { return f.path; }).join(", ") + "\n";
+            let total = 0;
+            for (const f of list) {
+              if (SKIP.test(f.path)) continue;
+              const c = String(f.content || "").slice(0, 4000);
+              if (total + c.length > 9000) break;
+              total += c.length;
+              out += "=== FILE: " + f.path + " ===\n" + c + "\n=== END ===\n";
+            }
+            return out;
+          }
+
+          export function mergeFiles(oldFiles, newFiles) {
+            const map = new Map();
+            (oldFiles || []).forEach(function (f) {
+              if (f && typeof f.path === "string") map.set(f.path, { path: f.path, content: String(f.content || "") });
+            });
+            (newFiles || []).forEach(function (f) {
+              if (f && typeof f.path === "string") map.set(f.path, f);
+            });
+            return Array.from(map.values()).slice(0, 40);
+          }
+          EOF_M
+          cp worker/memory.js /tmp/memory.mjs
+          cat > /tmp/t.mjs <<'EOF_T'
+          import { projectContext, mergeFiles } from "/tmp/memory.mjs";
+          const old = [{ path: "app/A.kt", content: "old" }, { path: "app/B.kt", content: "keep" }];
+          const merged = mergeFiles(old, [{ path: "app/A.kt", content: "new" }, { path: "app/C.kt", content: "add" }]);
+          console.log(merged.map(function (f) { return f.path + "=" + f.content; }).join(" | "));
+          console.log(projectContext(old).split("\n")[1]);
+          if (merged.length !== 3) { throw new Error("merge broken"); }
+          EOF_T
+          node /tmp/t.mjs
+
+      - name: Patch worker/entry.js (keep-alive stream)
+        run: |
+          python3 - <<'EOF_PY'
+          import re
+          p = "worker/entry.js"
+          s = open(p, encoding="utf-8").read()
+          if "streamJson" in s:
+              print("already patched")
+          else:
+              fn = '''function streamJson(ctx, work) {
+            const ts = new TransformStream();
+            const w = ts.writable.getWriter();
+            const enc = new TextEncoder();
+            ctx.waitUntil((async function () {
+              const t = setInterval(function () { w.write(enc.encode(" ")).catch(function () {}); }, 5000);
+              try {
+                await w.write(enc.encode(" "));
+                let res;
+                try {
+                  res = await work();
+                } catch (e) {
+                  res = { success: false, error: String(e && e.message ? e.message : e) };
+                }
+                await w.write(enc.encode(JSON.stringify(res)));
+              } catch (e) {
+              }
+              clearInterval(t);
+              try { await w.close(); } catch (e) {}
+            })());
+            return new Response(ts.readable, {
+              status: 200,
+              headers: Object.assign({ "Content-Type": "application/json; charset=utf-8" }, CORS)
+            });
+          }
+
+          '''
+              a = "export default {"
+              assert a in s, "export default anchor not found"
+              s = s.replace(a, fn + a, 1)
+              pairs = [
+                  (r'const res = await handleAgent\(body, env\);\s*return J\(res, res\.success \? 200 : 500\);',
+                   'return streamJson(ctx, function () { return handleAgent(body, env); });'),
+                  (r'const pr = await handlePublish\(pb, env\);\s*return J\(pr, pr\.success \? 200 : 500\);',
+                   'return streamJson(ctx, function () { return handlePublish(pb, env); });'),
+                  (r'const rr = await handleRepoFix\(rb, env\);\s*return J\(rr, rr\.success \? 200 : 500\);',
+                   'return streamJson(ctx, function () { return handleRepoFix(rb, env); });'),
+              ]
+              for pat, rep in pairs:
+                  s, n = re.subn(pat, rep, s, count=1)
+                  print("patched:", rep[:48], "->", n)
+                  assert n == 1, "pattern not found: " + pat[:40]
+              open(p, "w", encoding="utf-8").write(s)
+          EOF_PY
+          grep -n "streamJson" worker/entry.js
+          node --check worker/entry.js || true
+
+      - name: Patch worker/agents.js (project memory)
+        run: |
+          python3 - <<'EOF_PY'
+          p = "worker/agents.js"
+          s = open(p, encoding="utf-8").read()
+          if "memory.js" in s:
+              print("already patched")
+          else:
+              a = 'messages.push({ role: "user", content: prompt });'
+              assert a in s, "user message anchor not found"
+              new = ('const ctxTxt = projectContext(body.project);\n'
+                     '  messages.push({ role: "user", content: ctxTxt ? ctxTxt + "\\n\\nREQUEST:\\n" + prompt : prompt });')
+              s = s.replace(a, new, 1)
+              a = "const pk = buildPackage(out.content, body.name);"
+              assert a in s, "buildPackage anchor not found"
+              merge = (a + '\n'
+                       '  if (Array.isArray(body.project) && body.project.length && pk.files.length) {\n'
+                       '    const before = pk.files.length;\n'
+                       '    pk.files = mergeFiles(body.project, pk.files);\n'
+                       '    pk.summary += "\\n\\n🔁 دُمجت التعديلات مع المشروع الحالي (" + before + " ملف جديد/معدّل، الإجمالي " + pk.files.length + " ملف).";\n'
+                       '  }')
+              s = s.replace(a, merge, 1)
+              s = 'import { projectContext, mergeFiles } from "./memory.js";\n' + s
+              open(p, "w", encoding="utf-8").write(s)
+              print("patched")
+          EOF_PY
+          grep -n "memory.js\|projectContext\|mergeFiles" worker/agents.js
+          node --check worker/agents.js || true
+
+      - name: Write ProjectMemory.kt
+        run: |
+          cat > app/src/main/java/com/chad/app/ProjectMemory.kt <<'EOF_K'
+          package com.chad.app
+
+          object CcProject {
+              @Volatile
+              var json: String = ""
+          }
+          EOF_K
+
+      - name: Patch ChatActivity.kt
+        run: |
+          python3 - <<'EOF_PY'
+          p = "app/src/main/java/com/chad/app/ChatActivity.kt"
+          s = open(p, encoding="utf-8").read()
+          if "CcProject" in s:
+              print("already patched")
+          else:
+              def need(c, msg):
+                  if not c:
+                      raise SystemExit("FAILED: " + msg)
+
+              a = 'val body = JSONObject().put("prompt", prompt).put("agent", agent).put("history", arr)'
+              need(a in s, "request body anchor")
+              s = s.replace(a, a + '\n                  if (CcProject.json.isNotEmpty()) {\n                      try { body.put("project", JSONArray(CcProject.json)) } catch (e: Exception) { }\n                  }', 1)
+
+              a = "val chosen = agent"
+              need(a in s, "chosen anchor")
+              mem = ('\n                  val lastReset = msgs.indexOfLast { it.meta == "مشروع جديد" }'
+                     '\n                  CcProject.json = msgs.filterIndexed { i, m -> i > lastReset && m.pkg.isNotEmpty() }.lastOrNull()?.pkg.orEmpty()')
+              s = s.replace(a, a + mem, 1)
+
+              a = 'DropdownMenuItem(text = { Text("📥 تنزيل وتثبيت آخر APK") }'
+              need(a in s, "menu anchor (run setup-android-18 first)")
+              item = ('DropdownMenuItem(text = { Text("🆕 مشروع جديد (نسيان الحالي)") }, onClick = {\n'
+                      '    menu = false\n'
+                      '    msgs.add(CcMsg("assistant", "تم بدء مشروع جديد. لن أعدّل المشروع السابق بعد الآن.", "مشروع جديد"))\n'
+                      '    ccSave(prefs, msgs)\n'
+                      '})\n')
+              s = s.replace(a, item + a, 1)
+              open(p, "w", encoding="utf-8").write(s)
+              print("patched")
+          EOF_PY
+          grep -n "CcProject\|مشروع جديد" app/src/main/java/com/chad/app/ChatActivity.kt
+
+      - name: Commit
+        run: |
+          git config user.name "chad-bot"
+          git config user.email "bot@users.noreply.github.com"
+          git add worker app
+          git commit -m "Phase 8: keep-alive stream + project memory" || echo "nothing to commit"
+          git pull --rebase --autostash origin main
+          git push origin HEAD:main
+
+      - name: Deploy
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+
+      - name: Trigger APK build
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run android-build.yml --ref main
+
+      - name: Smoke test
+        env:
+          APP_TOKEN: ${{ secrets.APP_TOKEN }}
+        run: |
+          sleep 12
+          U=https://chad-brain.issamfhd6.workers.dev
+          echo "agent (stream + still valid JSON):"
+          curl -s -m 150 -X POST $U/api/agent -H "Content-Type: application/json" -H "X-CHAD-Key: $APP_TOKEN" \
+            -d '{"prompt":"say hi in three words"}' | python3 -c "import sys,json; d=json.loads(sys.stdin.read()); print(d.get('success'), d.get('provider')); print(d.get('content'))"
+          echo "project memory:"
+          curl -s -m 150 -X POST $U/api/agent -H "Content-Type: application/json" -H "X-CHAD-Key: $APP_TOKEN" \
+            -d '{"agent":"ANDROID_ARCHITECT","prompt":"اذكر أسماء ملفات المشروع الحالي فقط","project":[{"path":"app/src/main/java/com/chad/generated/MainActivity.kt","content":"package com.chad.generated"},{"path":"app/build.gradle.kts","content":"plugins {}"}]}' \
+            | python3 -c "import sys,json; d=json.loads(sys.stdin.read()); print(d.get('success')); print(d.get('content'))"
