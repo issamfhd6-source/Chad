@@ -1,0 +1,344 @@
+name: Code Quality Pipeline (setup-android-21)
+on: workflow_dispatch
+permissions:
+  contents: write
+  actions: write
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Write worker/providers.js
+        run: |
+          cat > worker/providers.js <<'EOF_PROV'
+          const DEAD = new Map();
+
+          const DEFAULT_CF = [
+            "@cf/meta/llama-4-scout-17b-16e-instruct",
+            "@cf/zai-org/glm-4.7-flash",
+            "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
+          ];
+          const GEM_URL = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions";
+
+          function has(v) {
+            return !!v && v !== "none";
+          }
+
+          function uniq(a) {
+            return a.filter(function (x, i) { return x && a.indexOf(x) === i; });
+          }
+
+          function classify(status, msg) {
+            const m = String(msg || "");
+            if (status === 402 || /payment|subscri|billing|upgrade/i.test(m))
+              return { kind: "paid", ar: "أصبح يتطلب اشتراكاً", ms: 6 * 3600e3 };
+            if (status === 401 || status === 403)
+              return { kind: "auth", ar: "المفتاح غير صالح أو يتطلب اشتراكاً", ms: 6 * 3600e3 };
+            if (status === 404 || /deprecated|not found|no such model|unknown model|5028/i.test(m))
+              return { kind: "gone", ar: "الموديل لم يعد متاحاً", ms: 12 * 3600e3 };
+            if (/daily|allocation/i.test(m))
+              return { kind: "quota", ar: "انتهت الحصة اليومية", ms: 3600e3 };
+            if (status === 429 || status === 413 || /quota|rate.?limit|neuron|exceeded|capacity|too many|too large/i.test(m))
+              return { kind: "quota", ar: "انتهت الحصة مؤقتاً", ms: 5 * 60e3 };
+            return { kind: "error", ar: "خطأ مؤقت", ms: 30e3 };
+          }
+
+          async function oai(url, key, model, messages, extra, maxTokens) {
+            const ctl = new AbortController();
+            const t = setTimeout(function () { ctl.abort(); }, 60000);
+            try {
+              const r = await fetch(url, {
+                method: "POST",
+                headers: Object.assign({ "Content-Type": "application/json", Authorization: "Bearer " + key }, extra || {}),
+                body: JSON.stringify({ model: model, messages: messages, max_tokens: maxTokens || 4500 }),
+                signal: ctl.signal
+              });
+              if (!r.ok) {
+                const txt = await r.text().catch(function () { return ""; });
+                const e = new Error("HTTP " + r.status + " " + txt.slice(0, 160));
+                e.status = r.status;
+                throw e;
+              }
+              const j = await r.json();
+              const c = j.choices && j.choices[0] && j.choices[0].message && j.choices[0].message.content;
+              if (!c) throw new Error("empty");
+              return c;
+            } finally {
+              clearTimeout(t);
+            }
+          }
+
+          async function cf(env, model, messages) {
+            const r = await env.AI.run(model, { messages: messages, max_tokens: 3000 });
+            let c = "";
+            if (typeof r === "string") c = r;
+            else if (r && r.response) c = r.response;
+            else if (r && r.choices && r.choices[0] && r.choices[0].message) c = r.choices[0].message.content || "";
+            if (!c) throw new Error("empty");
+            return c;
+          }
+
+          export function candidates(env) {
+            const ext = [];
+            const cfl = [];
+            if (has(env.GEMINI_API_KEY)) {
+              uniq([env.GEMINI_MODEL || "gemini-2.5-flash", "gemini-2.5-flash-lite"]).forEach(function (m) {
+                ext.push({ id: "gemini:" + m, run: function (x, mt) { return oai(GEM_URL, env.GEMINI_API_KEY, m, x, null, mt); } });
+              });
+            }
+            if (has(env.OPENROUTER_API_KEY)) {
+              uniq([env.OPENROUTER_MODEL || "qwen/qwen3-coder:free", "openai/gpt-oss-120b:free"]).forEach(function (m) {
+                ext.push({ id: "openrouter:" + m, run: function (x, mt) {
+                  return oai("https://openrouter.ai/api/v1/chat/completions", env.OPENROUTER_API_KEY, m, x, { "X-Title": "CHAD" }, mt);
+                } });
+              });
+            }
+            if (has(env.GROQ_API_KEY)) {
+              uniq([env.GROQ_MODEL || "llama-3.3-70b-versatile", "openai/gpt-oss-120b"]).forEach(function (m) {
+                ext.push({ id: "groq:" + m, run: function (x, mt) {
+                  return oai("https://api.groq.com/openai/v1/chat/completions", env.GROQ_API_KEY, m, x, null, mt);
+                } });
+              });
+            }
+            if (has(env.HF_API_KEY)) {
+              const m = env.HF_MODEL || "meta-llama/Llama-3.3-70B-Instruct";
+              ext.push({ id: "hf:" + m, run: function (x, mt) {
+                return oai("https://router.huggingface.co/v1/chat/completions", env.HF_API_KEY, m, x, null, mt);
+              } });
+            }
+            if (env.AI) {
+              const ms = env.CF_MODELS
+                ? String(env.CF_MODELS).split(",").map(function (s) { return s.trim(); }).filter(Boolean)
+                : DEFAULT_CF;
+              ms.forEach(function (m) {
+                cfl.push({ id: "cf:" + m.split("/").pop(), run: function (x) { return cf(env, m, x); } });
+              });
+            }
+            const poll = [{ id: "pollinations", run: function (x, mt) {
+              return oai("https://text.pollinations.ai/openai", "none", "openai", x, null, mt);
+            } }];
+            if (env.PREFER_CF === "true") return cfl.concat(ext, poll);
+            return ext.concat(cfl, poll);
+          }
+
+          export async function chatFailover(env, messages, opts) {
+            const maxTokens = (opts && opts.maxTokens) || 4500;
+            const tried = [];
+            const notices = [];
+            for (let pass = 0; pass < 2; pass++) {
+              for (const c of candidates(env)) {
+                const d = DEAD.get(c.id);
+                const hard = d && (d.kind === "paid" || d.kind === "auth" || d.kind === "gone");
+                if (d && d.until > Date.now() && (pass === 0 || hard)) {
+                  if (d.kind === "paid" || d.kind === "auth") notices.push(c.id + ": " + d.ar);
+                  continue;
+                }
+                try {
+                  const content = await c.run(messages, maxTokens);
+                  DEAD.delete(c.id);
+                  const uniqN = notices.filter(function (x, i) { return notices.indexOf(x) === i; });
+                  return { provider: c.id, content: content, notice: uniqN.join(" | ") };
+                } catch (e) {
+                  const k = classify(e.status, e.message);
+                  DEAD.set(c.id, { until: Date.now() + k.ms, kind: k.kind, ar: k.ar });
+                  tried.push(c.id + " (" + k.ar + ")");
+                  if (k.kind === "paid" || k.kind === "auth") notices.push(c.id + ": " + k.ar);
+                }
+              }
+              if (tried.length) break;
+            }
+            throw new Error("كل المزودين غير متاحين حالياً: " + (tried.join("، ") || "لا يوجد مزود مُعدّ"));
+          }
+
+          export function providerStatus(env) {
+            return candidates(env).map(function (c) {
+              const d = DEAD.get(c.id);
+              if (d && d.until > Date.now()) {
+                return { id: c.id, status: "معطّل مؤقتاً", reason: d.ar, minutes: Math.ceil((d.until - Date.now()) / 60000) };
+              }
+              return { id: c.id, status: "جاهز" };
+            });
+          }
+          EOF_PROV
+          node --check worker/providers.js || true
+
+      - name: Write worker/quality.js
+        run: |
+          cat > worker/quality.js <<'EOF_Q'
+          import { scaffold } from "./packager.js";
+          import { chatFailover } from "./providers.js";
+
+          export const PACKAGER_PROMPT_V2 = [
+            "You generate a small, complete Android app in Kotlin with Jetpack Compose (Material3).",
+            "Output ONLY Kotlin source files. Gradle files, AndroidManifest and dependencies are generated automatically: NEVER output them.",
+            "Package: com.chad.generated. Put files under app/src/main/java/com/chad/generated/. The entry class must be MainActivity : ComponentActivity with setContent.",
+            "Max 5 files, each under 120 lines, complete code: no TODO, no placeholders, no '...'.",
+            "Use only Compose, Material3 and Kotlin coroutines. Optional libraries: navigation-compose, lifecycle viewmodel-compose, coil-compose, okhttp, gson, datastore-preferences.",
+            "Do NOT use Room, Hilt, Dagger, kapt, ksp, kotlinx.serialization, Firebase, Google Play services, XML layouts, AppCompat or any R.* resource (no R.string, R.drawable).",
+            "Prefer text or emoji instead of icons. If you need icons use only Icons.Default.* with common names (Add, Delete, Check, Close, Edit, Home, Settings, Search, Menu, ArrowBack, Favorite, Star, Refresh, Share, Info, Person).",
+            "Write every import explicitly. When using 'var x by remember { mutableStateOf(..) }' import androidx.compose.runtime.getValue and setValue.",
+            "Annotate with @OptIn(ExperimentalMaterial3Api::class) when using TopAppBar or other experimental Material3 APIs.",
+            "If the request is in Arabic, write the UI text in Arabic and wrap the content in CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl).",
+            "When a CURRENT PROJECT is given, output only the changed or new files with complete content.",
+            "Format EXACTLY for every file:\n=== FILE: path/to/file.kt ===\n<raw file content, no markdown fences>\n=== END ===",
+            "Write one short Arabic line before the files and 2-3 short Arabic notes after them."
+          ].join(" ");
+
+          const STRIP = /"""[\s\S]*?"""|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])'|\/\*[\s\S]*?\*\/|\/\/[^\n]*/g;
+          function strip(s) {
+            return String(s).replace(STRIP, " ");
+          }
+
+          const T = [];
+          function add(kind, pkg, names) {
+            names.split(" ").forEach(function (n) { T.push([n, pkg + "." + n, kind]); });
+          }
+          add("s", "androidx.compose.runtime", "Composable State MutableState CompositionLocalProvider");
+          add("ef", "androidx.compose.runtime", "collectAsState");
+          add("f", "androidx.compose.runtime", "remember mutableStateOf mutableStateListOf mutableIntStateOf derivedStateOf LaunchedEffect DisposableEffect SideEffect rememberCoroutineScope rememberUpdatedState produceState");
+          add("f", "androidx.compose.runtime.saveable", "rememberSaveable");
+          add("s", "androidx.compose.ui", "Modifier Alignment");
+          add("s", "androidx.compose.ui.graphics", "Color Brush");
+          add("p", "androidx.compose.ui.unit", "dp sp");
+          add("s", "androidx.compose.ui.unit", "LayoutDirection");
+          add("s", "androidx.compose.ui.text", "TextStyle");
+          add("s", "androidx.compose.ui.text.font", "FontWeight FontFamily");
+          add("s", "androidx.compose.ui.text.style", "TextAlign TextOverflow TextDecoration");
+          add("s", "androidx.compose.ui.text.input", "KeyboardType ImeAction PasswordVisualTransformation");
+          add("s", "androidx.compose.ui.platform", "LocalContext LocalLayoutDirection");
+          add("s", "androidx.compose.ui.layout", "ContentScale");
+          add("e", "androidx.compose.ui.draw", "clip alpha shadow");
+          add("s", "androidx.compose.foundation.text", "KeyboardOptions BasicTextField");
+          add("s", "androidx.compose.foundation.text.selection", "SelectionContainer");
+          add("e", "androidx.compose.foundation", "background clickable border verticalScroll horizontalScroll");
+          add("s", "androidx.compose.foundation", "Image Canvas");
+          add("f", "androidx.compose.foundation", "rememberScrollState isSystemInDarkTheme");
+          add("e", "androidx.compose.foundation.layout", "fillMaxSize fillMaxWidth fillMaxHeight padding size height width wrapContentSize wrapContentWidth wrapContentHeight offset widthIn heightIn sizeIn aspectRatio");
+          add("s", "androidx.compose.foundation.layout", "Column Row Box Spacer Arrangement PaddingValues");
+          add("s", "androidx.compose.foundation.lazy", "LazyColumn LazyRow LazyListState");
+          add("f", "androidx.compose.foundation.lazy", "items itemsIndexed rememberLazyListState");
+          add("s", "androidx.compose.foundation.lazy.grid", "LazyVerticalGrid GridCells");
+          add("s", "androidx.compose.foundation.shape", "RoundedCornerShape CircleShape");
+          add("s", "androidx.compose.foundation.interaction", "MutableInteractionSource");
+          add("s", "androidx.compose.material3", "Text Button OutlinedButton TextButton IconButton Icon Card ElevatedCard OutlinedCard Surface Scaffold TopAppBar CenterAlignedTopAppBar MaterialTheme OutlinedTextField TextField Checkbox Switch RadioButton Slider CircularProgressIndicator LinearProgressIndicator AlertDialog DropdownMenu DropdownMenuItem FloatingActionButton ExtendedFloatingActionButton NavigationBar NavigationBarItem Tab TabRow Divider SnackbarHost SnackbarHostState ExperimentalMaterial3Api ButtonDefaults CardDefaults ListItem BottomAppBar");
+          add("f", "androidx.compose.material3", "lightColorScheme darkColorScheme");
+          add("s", "androidx.activity", "ComponentActivity");
+          add("f", "androidx.activity.compose", "setContent");
+          add("s", "android.os", "Bundle");
+          add("s", "android.content", "Context Intent SharedPreferences");
+          add("s", "android.widget", "Toast");
+          add("s", "android.net", "Uri");
+          add("s", "android.util", "Log");
+          add("f", "androidx.lifecycle.viewmodel.compose", "viewModel");
+          add("s", "androidx.lifecycle", "ViewModel viewModelScope");
+          add("ef", "androidx.lifecycle.compose", "collectAsStateWithLifecycle");
+          add("ef", "kotlinx.coroutines", "launch");
+          add("f", "kotlinx.coroutines", "delay withContext");
+          add("s", "kotlinx.coroutines", "Dispatchers CoroutineScope");
+          add("s", "kotlinx.coroutines.flow", "MutableStateFlow StateFlow Flow SharedFlow MutableSharedFlow");
+          add("e", "kotlinx.coroutines.flow", "asStateFlow update");
+          add("f", "kotlinx.coroutines.flow", "flow");
+          add("s", "java.net", "URL HttpURLConnection");
+          add("s", "java.util", "Date Locale UUID");
+          add("s", "java.text", "SimpleDateFormat");
+          add("s", "org.json", "JSONObject JSONArray");
+          add("s", "java.io", "File");
+
+          const M3 = new Set();
+          T.forEach(function (r) {
+            if (r[1].indexOf("androidx.compose.material3.") === 0) M3.add(r[0]);
+          });
+
+          const CORE_ICONS = new Set(("Add ArrowBack ArrowDropDown ArrowForward Build Call Check CheckCircle Clear Close Create DateRange Delete Done Edit Email ExitToApp Face Favorite FavoriteBorder Home Info KeyboardArrowDown KeyboardArrowLeft KeyboardArrowRight KeyboardArrowUp List LocationOn Lock MailOutline Menu MoreVert Notifications Person Phone Place PlayArrow Refresh Search Send Settings Share ShoppingCart Star ThumbUp Warning AccountCircle AccountBox AddCircle Cancel").split(" "));
+
+          const UNSUPPORTED = [
+            ["androidx.room.", "Room يحتاج kapt/ksp"],
+            ["dagger.", "Dagger غير مدعوم"],
+            ["javax.inject.", "حقن التبعيات غير مدعوم"],
+            ["androidx.hilt.", "Hilt غير مدعوم"],
+            ["kotlinx.serialization.", "يحتاج plugin غير مفعّل"],
+            ["com.google.firebase.", "Firebase غير مدعوم"],
+            ["com.google.android.gms.", "خدمات Google Play غير مدعومة"],
+            ["androidx.compose.material.icons.automirrored.", "غير متوفر بهذه النسخة"],
+            ["androidx.appcompat.", "AppCompat غير مدعوم"],
+            ["com.google.android.material.", "مكتبة Material Views غير مدعومة، استخدم material3"],
+            ["androidx.constraintlayout.", "XML layouts غير مدعومة"],
+            ["androidx.fragment.", "Fragments غير مدعومة"],
+            ["androidx.recyclerview.", "استخدم LazyColumn"],
+            ["androidx.paging.", "غير مدعوم"],
+            ["com.bumptech.", "استخدم coil"],
+            ["io.ktor.", "غير مدعوم"],
+            ["com.squareup.moshi.", "استخدم gson"],
+            ["androidx.camera.", "غير مدعوم"],
+            ["androidx.media3.", "غير مدعوم"],
+            ["org.koin.", "غير مدعوم"]
+          ];
+
+          const DEP_MAP = [
+            ["androidx.navigation.", ["androidx.navigation:navigation-compose:2.7.5"]],
+            ["androidx.lifecycle.viewmodel.compose", ["androidx.lifecycle:lifecycle-viewmodel-compose:2.7.0"]],
+            ["androidx.lifecycle.compose", ["androidx.lifecycle:lifecycle-runtime-compose:2.7.0"]],
+            ["androidx.datastore.", ["androidx.datastore:datastore-preferences:1.0.0"]],
+            ["coil.", ["io.coil-kt:coil-compose:2.5.0"]],
+            ["okhttp3.", ["com.squareup.okhttp3:okhttp:4.12.0"]],
+            ["com.google.gson.", ["com.google.code.gson:gson:2.10.1"]],
+            ["retrofit2.", ["com.squareup.retrofit2:retrofit:2.9.0", "com.squareup.retrofit2:converter-gson:2.9.0", "com.google.code.gson:gson:2.10.1"]],
+            ["androidx.work.", ["androidx.work:work-runtime-ktx:2.8.1"]]
+          ];
+
+          function usage(body, n, kind) {
+            const w = "(^|[^.\\w])" + n;
+            if (kind === "s") return new RegExp(w + "\\b").test(body);
+            if (kind === "f") return new RegExp(w + "\\s*[({<]").test(body);
+            if (kind === "e") return new RegExp("\\." + n + "\\s*[({<]").test(body);
+            if (kind === "p") return new RegExp("\\." + n + "\\b").test(body);
+            return new RegExp(w + "\\s*[({<]").test(body) || new RegExp("\\." + n + "\\s*[({<]").test(body);
+          }
+
+          function collectDeclared(src, set) {
+            const re = /\b(?:class|object|interface|fun|val|var|typealias)\s+(?:<[^>]*>\s*)?(?:[\w.]+\.)?(\w+)/g;
+            const s = strip(src);
+            let m;
+            while ((m = re.exec(s)) !== null) set.add(m[1]);
+          }
+
+          function fixImports(src, declared) {
+            let lines = String(src).split("\n");
+            let m2 = 0;
+            lines = lines.map(function (l) {
+              const m = /^(\s*import\s+)androidx\.compose\.material\.(\w+|\*)(\s*)$/.exec(l);
+              if (m && (m[2] === "*" || M3.has(m[2]))) {
+                m2++;
+                return m[1] + "androidx.compose.material3." + m[2] + m[3];
+              }
+              return l;
+            });
+            const names = new Set();
+            const wild = new Set();
+            lines.forEach(function (l) {
+              const m = /^\s*import\s+([\w.]+)(\.\*)?(?:\s+as\s+(\w+))?\s*$/.exec(l);
+              if (!m) return;
+              if (m[2]) { wild.add(m[1]); return; }
+              names.add(m[3] || m[1].split(".").pop());
+            });
+            const body = strip(lines.filter(function (l) {
+              return !/^\s*(import|package)\s/.test(l) && !/^\s*@file:/.test(l);
+            }).join("\n"));
+            const need = [];
+            T.forEach(function (r) {
+              const name = r[0];
+              const path = r[1];
+              if (names.has(name)) return;
+              if (/^[A-Z]/.test(name) && declared.has(name)) return;
+              if (wild.has(path.slice(0, path.lastIndexOf(".")))) return;
+              if (!usage(body, name, r[2])) return;
+              if (need.indexOf(path) < 0) need.push(path);
+            });
+            let usedIcons = false;
+            const ire = /Icons\.(Default|Filled|Outlined|Rounded|Sharp|TwoTone)\.(\w+)/g;
+            let im;
+            while ((im = ire.exec(body)) !== null) {
+              usedIcons = true;
+              const style = im[1] === "Default" ? "filled" : im[1].toLowerCase();
+  
