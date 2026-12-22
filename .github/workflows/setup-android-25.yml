@@ -1,0 +1,702 @@
+name: Tools in Chat + Self Update + Memory (setup-android-25)
+on: workflow_dispatch
+permissions:
+  contents: write
+  actions: write
+  id-token: write
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Write worker/memory.js and worker/apk.js
+        run: |
+          cat > worker/memory.js <<'EOF_M'
+          const SKIP = /^(\.github\/|settings\.gradle|build\.gradle\.kts|gradle\.properties|\.gitignore)/;
+
+          export function projectContext(project) {
+            if (!Array.isArray(project) || !project.length) return "";
+            const list = project.filter(function (f) { return f && typeof f.path === "string"; });
+            if (!list.length) return "";
+            let out =
+              "CURRENT PROJECT (the user is iterating on this project). Use it as context. " +
+              "If you output files, output ONLY changed or new files using the same === FILE: path === format, never repeat unchanged files.\n" +
+              "Files: " + list.map(function (f) { return f.path; }).join(", ") + "\n";
+            let total = 0;
+            for (const f of list) {
+              if (SKIP.test(f.path)) continue;
+              const c = String(f.content || "").slice(0, 4000);
+              if (total + c.length > 9000) break;
+              total += c.length;
+              out += "=== FILE: " + f.path + " ===\n" + c + "\n=== END ===\n";
+            }
+            return out;
+          }
+
+          export function mergeFiles(oldFiles, newFiles) {
+            const map = new Map();
+            (oldFiles || []).forEach(function (f) {
+              if (f && typeof f.path === "string") map.set(f.path, { path: f.path, content: String(f.content || "") });
+            });
+            (newFiles || []).forEach(function (f) {
+              if (f && typeof f.path === "string") map.set(f.path, f);
+            });
+            return Array.from(map.values()).slice(0, 40);
+          }
+          EOF_M
+          cat > worker/apk.js <<'EOF_A'
+          const GH = "https://api.github.com";
+
+          function hdr(env) {
+            return {
+              Authorization: "Bearer " + env.GH_PUBLISH_TOKEN,
+              Accept: "application/vnd.github+json",
+              "User-Agent": "chad-brain",
+              "X-GitHub-Api-Version": "2022-11-28"
+            };
+          }
+
+          async function gh(env, path) {
+            const r = await fetch(GH + path, { headers: hdr(env) });
+            const t = await r.text();
+            let j = {};
+            try { j = JSON.parse(t); } catch (e) {}
+            if (!r.ok) {
+              const e = new Error((j && j.message) || ("HTTP " + r.status));
+              e.status = r.status;
+              throw e;
+            }
+            return j;
+          }
+
+          function explain(e) {
+            if (e.status === 401) return "توكن GitHub غير صالح أو منتهي. جدّد GH_PUBLISH_TOKEN.";
+            if (e.status === 403) return "صلاحيات التوكن غير كافية أو تجاوزت حد GitHub: " + e.message;
+            if (e.status === 404) return "المستودع غير موجود أو لا يملك التوكن صلاحية عليه.";
+            return "خطأ GitHub: " + e.message;
+          }
+
+          async function zipLocation(env, base, art) {
+            const r = await fetch(GH + base + "/actions/artifacts/" + art.id + "/zip", {
+              headers: hdr(env),
+              redirect: "manual"
+            });
+            const loc = r.headers.get("location");
+            if (!loc) return { success: false, error: "تعذر الحصول على رابط التنزيل (HTTP " + r.status + ")." };
+            return { success: true, url: loc, size: art.size_in_bytes, name: art.name };
+          }
+
+          export async function handleApk(body, env) {
+            if (!env.GH_PUBLISH_TOKEN) return { success: false, error: "لم يُضبط توكن GitHub على الخادم." };
+            const selfMode = String((body && body.repo) || "") === "self";
+            const repo = selfMode ? String(env.GH_REPO || "Chad") : String((body && body.repo) || "");
+            if (!selfMode && !/^chad-app-[a-z0-9-]{1,30}$/.test(repo)) {
+              return { success: false, error: "اسم المستودع غير مسموح. التنزيل متاح فقط لمستودعات chad-app-*." };
+            }
+            try {
+              const me = await gh(env, "/user");
+              const base = "/repos/" + me.login + "/" + repo;
+
+              if (selfMode) {
+                const arts = await gh(env, base + "/actions/artifacts?name=CHAD-signed&per_page=5");
+                const art = (arts.artifacts || []).filter(function (a) { return !a.expired; })[0];
+                if (!art) {
+                  return { success: false, error: "لا توجد نسخة موقّعة (CHAD-signed) بعد. اضغط «✍️ توقيع ثابت» أو «🏗️ بناء التطبيق» وانتظر دقيقتين." };
+                }
+                return await zipLocation(env, base, art);
+              }
+
+              const runs = await gh(env, base + "/actions/runs?per_page=10");
+              const list = runs.workflow_runs || [];
+              if (!list.length) return { success: false, error: "لا توجد عمليات بناء بعد. انتظر قليلاً." };
+              if (list[0].status !== "completed") {
+                return { success: false, error: "البناء ما زال جارياً. انتظر حتى ينتهي (حوالي دقيقتين) ثم أعد المحاولة." };
+              }
+              if (list[0].conclusion === "failure") {
+                return { success: false, error: "آخر بناء فشل. استخدم «🔧 أصلح بناء آخر مشروع» أولاً." };
+              }
+              const run = list.filter(function (r) { return r.status === "completed" && r.conclusion === "success"; })[0];
+              if (!run) return { success: false, error: "لا يوجد بناء ناجح بعد." };
+              const arts = await gh(env, base + "/actions/runs/" + run.id + "/artifacts");
+              const art = (arts.artifacts || []).filter(function (a) {
+                return !a.expired && String(a.name).indexOf("app-debug") === 0;
+              })[0];
+              if (!art) return { success: false, error: "لم أجد ملف APK (app-debug) أو انتهت صلاحيته." };
+              return await zipLocation(env, base, art);
+            } catch (e) {
+              return { success: false, error: explain(e) };
+            }
+          }
+          EOF_A
+          for f in memory apk; do
+            cp worker/$f.js /tmp/$f.mjs
+            node --check /tmp/$f.mjs && echo "syntax ok: $f.js"
+          done
+
+      - name: Patch entry.js (keep-alive stream, optional)
+        run: |
+          cat > /tmp/stream.js <<'EOF_S'
+          function streamJson(ctx, work) {
+            const ts = new TransformStream();
+            const w = ts.writable.getWriter();
+            const enc = new TextEncoder();
+            ctx.waitUntil((async function () {
+              const t = setInterval(function () { w.write(enc.encode(" ")).catch(function () {}); }, 5000);
+              try {
+                await w.write(enc.encode(" "));
+                let res;
+                try {
+                  res = await work();
+                } catch (e) {
+                  res = { success: false, error: String(e && e.message ? e.message : e) };
+                }
+                await w.write(enc.encode(JSON.stringify(res)));
+              } catch (e) {
+              }
+              clearInterval(t);
+              try { await w.close(); } catch (e) {}
+            })());
+            return new Response(ts.readable, {
+              status: 200,
+              headers: Object.assign({ "Content-Type": "application/json; charset=utf-8" }, CORS)
+            });
+          }
+
+          EOF_S
+          python3 - <<'EOF_PY'
+          import re
+          p = "worker/entry.js"
+          s = open(p, encoding="utf-8").read()
+          if "streamJson" in s:
+              print("entry: keep-alive already present")
+          else:
+              pat = r'const res = await handleAgent\(body, env\);\s*return J\(res, res\.success \? 200 : 500\);'
+              s2, n = re.subn(pat, 'return streamJson(ctx, function () { return handleAgent(body, env); });', s, count=1)
+              if n != 1 or "export default {" not in s2:
+                  print("SKIP keep-alive: agent route pattern not found (not critical)")
+              else:
+                  extra = [
+                      (r'const pr = await handlePublish\(pb, env\);\s*return J\(pr, pr\.success \? 200 : 500\);',
+                       'return streamJson(ctx, function () { return handlePublish(pb, env); });', "publish"),
+                      (r'const rr = await handleRepoFix\(rb, env\);\s*return J\(rr, rr\.success \? 200 : 500\);',
+                       'return streamJson(ctx, function () { return handleRepoFix(rb, env); });', "repofix"),
+                  ]
+                  for pt, rp, nm in extra:
+                      s2, k = re.subn(pt, rp, s2, count=1)
+                      print("also streamed:", nm, k)
+                  fn = open("/tmp/stream.js", encoding="utf-8").read()
+                  s2 = s2.replace("export default {", fn + "export default {", 1)
+                  open(p, "w", encoding="utf-8").write(s2)
+                  print("entry: keep-alive patched")
+          EOF_PY
+          cp worker/entry.js /tmp/entry.mjs
+          node --check /tmp/entry.mjs && echo "syntax ok: entry.js"
+
+      - name: Patch agents.js (project memory, optional)
+        run: |
+          python3 - <<'EOF_PY'
+          p = "worker/agents.js"
+          s = open(p, encoding="utf-8").read()
+          if "projectContext" in s:
+              print("agents: memory already present")
+          else:
+              old = "buildUserContent(prompt, body.attachments)"
+              if old not in s:
+                  print("SKIP memory: user message expression not found (not critical)")
+              else:
+                  new = ('buildUserContent((projectContext(body.project) ? projectContext(body.project) + "\\n\\nREQUEST:\\n" + prompt : prompt), body.attachments)')
+                  s = s.replace(old, new, 1)
+                  s = 'import { projectContext } from "./memory.js";\n' + s
+                  open(p, "w", encoding="utf-8").write(s)
+                  print("agents: memory patched")
+          EOF_PY
+          cp worker/agents.js /tmp/agents.mjs
+          node --check /tmp/agents.mjs && echo "syntax ok: agents.js"
+
+      - name: Offline tests (before deploying)
+        run: |
+          rm -rf /tmp/wt && mkdir -p /tmp/wt
+          cp worker/*.js /tmp/wt/
+          echo '{"type":"module"}' > /tmp/wt/package.json
+          cat > /tmp/wt/t.mjs <<'EOF_T'
+          import { projectContext, mergeFiles } from "./memory.js";
+          import { handleApk } from "./apk.js";
+          const old = [{ path: "app/A.kt", content: "old" }, { path: "app/B.kt", content: "keep" }];
+          const merged = mergeFiles(old, [{ path: "app/A.kt", content: "new" }, { path: "app/C.kt", content: "add" }]);
+          if (merged.length !== 3) { console.error("FAIL: merge"); process.exit(1); }
+          if (projectContext(old).indexOf("app/B.kt") < 0) { console.error("FAIL: context"); process.exit(1); }
+          const bad = await handleApk({ repo: "Chad" }, { GH_PUBLISH_TOKEN: "x" });
+          if (bad.success !== false || String(bad.error).indexOf("غير مسموح") < 0) { console.error("FAIL: repo whitelist"); process.exit(1); }
+          const notoken = await handleApk({ repo: "self" }, {});
+          if (notoken.success !== false) { console.error("FAIL: token check"); process.exit(1); }
+          console.log("TEST OK");
+          EOF_T
+          node /tmp/wt/t.mjs
+
+      - name: Write ProjectMemory.kt and ChatTools.kt
+        run: |
+          [ -f app/src/main/java/com/chad/app/ProjectMemory.kt ] || cat > app/src/main/java/com/chad/app/ProjectMemory.kt <<'EOF_K'
+          package com.chad.app
+
+          object CcProject {
+              @Volatile
+              var json: String = ""
+          }
+          EOF_K
+          cat > app/src/main/java/com/chad/app/ChatTools.kt <<'EOF_K'
+          package com.chad.app
+
+          import android.content.Context
+          import android.graphics.Bitmap
+          import android.graphics.BitmapFactory
+          import android.media.MediaPlayer
+          import android.os.Handler
+          import android.os.Looper
+          import android.util.Base64
+          import android.widget.Toast
+          import androidx.compose.foundation.Image
+          import androidx.compose.foundation.background
+          import androidx.compose.foundation.clickable
+          import androidx.compose.foundation.layout.Arrangement
+          import androidx.compose.foundation.layout.Row
+          import androidx.compose.foundation.layout.fillMaxWidth
+          import androidx.compose.foundation.layout.heightIn
+          import androidx.compose.foundation.layout.padding
+          import androidx.compose.foundation.shape.RoundedCornerShape
+          import androidx.compose.material3.Text
+          import androidx.compose.runtime.Composable
+          import androidx.compose.runtime.DisposableEffect
+          import androidx.compose.runtime.getValue
+          import androidx.compose.runtime.mutableStateOf
+          import androidx.compose.runtime.remember
+          import androidx.compose.runtime.setValue
+          import androidx.compose.ui.Modifier
+          import androidx.compose.ui.draw.clip
+          import androidx.compose.ui.graphics.Color
+          import androidx.compose.ui.graphics.asImageBitmap
+          import androidx.compose.ui.layout.ContentScale
+          import androidx.compose.ui.platform.LocalContext
+          import androidx.compose.ui.unit.dp
+          import androidx.compose.ui.unit.sp
+          import org.json.JSONObject
+          import java.io.File
+          import java.io.FileOutputStream
+          import java.net.HttpURLConnection
+          import java.net.URL
+          import java.util.zip.ZipInputStream
+
+          internal data class CcToolResult(val text: String, val meta: String, val media: String = "")
+
+          private fun ccMediaDir(ctx: Context): File {
+              val d = File(ctx.filesDir, "media")
+              d.mkdirs()
+              val all = d.listFiles()
+              if (all != null && all.size > 30) {
+                  all.sortedBy { it.lastModified() }.take(all.size - 30).forEach { it.delete() }
+              }
+              return d
+          }
+
+          internal fun ccToolCall(ctx: Context, baseUrl: String, prompt: String, mode: String): CcToolResult {
+              val task = if (mode == "TOOL_TTS") "audio_tts" else "image"
+              val label = if (task == "image") "🎨 صورة" else "🔊 صوت"
+              return try {
+                  val root = baseUrl.trim().trimEnd('/').replace(Regex("/api/.*$"), "")
+                  val body = JSONObject().put("task", task).put("prompt", prompt)
+                  val c = URL("$root/api/chat").openConnection() as HttpURLConnection
+                  c.requestMethod = "POST"
+                  c.setRequestProperty("Connection", "close")
+                  c.setRequestProperty("X-CHAD-Key", CcAuth.key)
+                  c.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                  c.connectTimeout = 20000
+                  c.readTimeout = 150000
+                  c.doOutput = true
+                  c.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+                  val code = c.responseCode
+                  val stream = if (code in 200..299) c.inputStream else c.errorStream
+                  val txt = stream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                  val j = JSONObject(txt.trim())
+                  if (!j.optBoolean("success")) {
+                      CcToolResult("فشل: " + j.optString("error", txt.take(150)), "خطأ")
+                  } else if (task == "image") {
+                      val url = j.optString("imageUrl")
+                      val note = j.optString("content")
+                      val bmp = if (url.isNotEmpty()) downloadBitmap(url) else null
+                      if (bmp == null) {
+                          CcToolResult(
+                              "تعذر تنزيل الصورة" + (if (url.isNotEmpty()) "\n" + url else "") + (if (note.isNotEmpty()) "\n" + note else ""),
+                              "خطأ"
+                          )
+                      } else {
+                          val f = File(ccMediaDir(ctx), "chad_img_" + System.currentTimeMillis() + ".jpg")
+                          FileOutputStream(f).use { bmp.compress(Bitmap.CompressFormat.JPEG, 90, it) }
+                          CcToolResult(note, label, "image|" + f.absolutePath + "|image/jpeg")
+                      }
+                  } else {
+                      val b64 = j.optString("audioBase64")
+                      if (b64.isEmpty()) {
+                          CcToolResult("لم يصل ملف صوتي. " + j.optString("content"), "خطأ")
+                      } else {
+                          val mimeA = j.optString("audioMime", "audio/mpeg").ifEmpty { "audio/mpeg" }
+                          val ext = if (mimeA.contains("wav")) "wav" else if (mimeA.contains("ogg")) "ogg" else "mp3"
+                          val f = File(ccMediaDir(ctx), "chad_audio_" + System.currentTimeMillis() + "." + ext)
+                          f.writeBytes(Base64.decode(b64, Base64.DEFAULT))
+                          CcToolResult(j.optString("content"), label, "audio|" + f.absolutePath + "|" + mimeA)
+                      }
+                  }
+              } catch (e: Exception) {
+                  CcToolResult("تعذر الاتصال: " + e.message, "خطأ")
+              }
+          }
+
+          @Composable
+          private fun CcChip(label: String, onClick: () -> Unit) {
+              Text(
+                  label,
+                  fontSize = 12.sp,
+                  color = Color(0xFF075E54),
+                  modifier = Modifier
+                      .clip(RoundedCornerShape(50))
+                      .background(Color(0xFFE3F4EF))
+                      .clickable { onClick() }
+                      .padding(horizontal = 12.dp, vertical = 6.dp)
+              )
+          }
+
+          @Composable
+          internal fun CcMediaView(media: String) {
+              val ctx = LocalContext.current
+              val holder = remember { arrayOfNulls<MediaPlayer>(1) }
+              var playing by remember { mutableStateOf(false) }
+              DisposableEffect(media) {
+                  onDispose {
+                      try {
+                          holder[0]?.release()
+                      } catch (e: Exception) {
+                      }
+                      holder[0] = null
+                  }
+              }
+              val parts = media.split("|")
+              if (parts.size < 3) return
+              val kind = parts[0]
+              val path = parts[1]
+              val mime = parts[2]
+              val file = File(path)
+              if (!file.exists()) {
+                  Text("الملف لم يعد موجوداً", fontSize = 12.sp, color = Color(0xFF667781))
+                  return
+              }
+              if (kind == "image") {
+                  val bmp = remember(path) { BitmapFactory.decodeFile(path)?.asImageBitmap() }
+                  if (bmp != null) {
+                      Image(
+                          bitmap = bmp,
+                          contentDescription = null,
+                          contentScale = ContentScale.Fit,
+                          modifier = Modifier
+                              .fillMaxWidth()
+                              .heightIn(max = 320.dp)
+                              .padding(vertical = 4.dp)
+                              .clip(RoundedCornerShape(10.dp))
+                      )
+                  }
+              }
+              Row(modifier = Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                  if (kind == "audio") {
+                      CcChip(if (playing) "⏹ إيقاف" else "▶️ تشغيل") {
+                          try {
+                              val cur = holder[0]
+                              if (playing && cur != null) {
+                                  cur.stop()
+                                  cur.release()
+                                  holder[0] = null
+                                  playing = false
+                              } else {
+                                  val mp = MediaPlayer()
+                                  mp.setDataSource(path)
+                                  mp.prepare()
+                                  mp.setOnCompletionListener { m ->
+                                      m.release()
+                                      holder[0] = null
+                                      playing = false
+                                  }
+                                  mp.start()
+                                  holder[0] = mp
+                                  playing = true
+                              }
+                          } catch (e: Exception) {
+                              playing = false
+                              Toast.makeText(ctx, "تعذر التشغيل: " + e.message, Toast.LENGTH_SHORT).show()
+                          }
+                      }
+                  }
+                  CcChip("💾 حفظ") {
+                      val r = try {
+                          saveFileToDownloads(ctx, file, file.name, mime)
+                      } catch (e: Exception) {
+                          "فشل: " + e.message
+                      }
+                      Toast.makeText(ctx, r, Toast.LENGTH_LONG).show()
+                  }
+                  CcChip("↗️ مشاركة") { shareLocalFile(ctx, file, mime) }
+                  if (kind == "image") {
+                      CcChip("🔍 فتح") { openLocalFile(ctx, file, mime) }
+                  }
+              }
+          }
+
+          internal fun ccSelfUpdate(ctx: Context): String {
+              var msg: String
+              var apk: File? = null
+              try {
+                  val prefs = ctx.getSharedPreferences("chad_prefs", Context.MODE_PRIVATE)
+                  val base = prefs.getString("worker_url", DEFAULT_WORKER_URL).orEmpty().trim()
+                      .trimEnd('/').replace(Regex("/api/.*$"), "")
+                  val c = URL("$base/api/apk").openConnection() as HttpURLConnection
+                  c.requestMethod = "POST"
+                  c.setRequestProperty("Connection", "close")
+                  c.setRequestProperty("X-CHAD-Key", CcAuth.key)
+                  c.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                  c.connectTimeout = 20000
+                  c.readTimeout = 60000
+                  c.doOutput = true
+                  c.outputStream.use { it.write(JSONObject().put("repo", "self").toString().toByteArray(Charsets.UTF_8)) }
+                  val code = c.responseCode
+                  val stream = if (code in 200..299) c.inputStream else c.errorStream
+                  val txt = stream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                  val j = JSONObject(txt.trim())
+                  if (!j.optBoolean("success")) {
+                      msg = "❌ " + j.optString("error", txt.take(150))
+                  } else {
+                      val dir = File(ctx.cacheDir, "apk")
+                      dir.mkdirs()
+                      val out = File(dir, "CHAD-update.apk")
+                      val c2 = URL(j.getString("url")).openConnection() as HttpURLConnection
+                      c2.connectTimeout = 20000
+                      c2.readTimeout = 150000
+                      if (c2.responseCode != 200) {
+                          msg = "❌ فشل التنزيل (HTTP " + c2.responseCode + "). أعد المحاولة."
+                      } else {
+                          var found = false
+                          ZipInputStream(c2.inputStream.buffered()).use { z ->
+                              var e = z.nextEntry
+                              while (e != null) {
+                                  if (!e.isDirectory && e.name.endsWith(".apk")) {
+                                      out.outputStream().use { z.copyTo(it) }
+                                      found = true
+                                      break
+                                  }
+                                  e = z.nextEntry
+                              }
+                          }
+                          if (!found || out.length() < 1000) {
+                              msg = "❌ لم أجد ملف APK داخل الحزمة."
+                          } else {
+                              apk = out
+                              val mb = Math.round(out.length() / 1048576.0 * 10) / 10.0
+                              msg = "✅ تم تنزيل النسخة الموقّعة (" + mb + " MB). ستظهر شاشة التثبيت.\n" +
+                                  "إن ظهر «تعارض مع الحزمة» فالنسخة المثبتة موقّعة بمفتاح مختلف: احذفها مرة واحدة ثم ثبّت هذه."
+                          }
+                      }
+                  }
+              } catch (e: Exception) {
+                  msg = "❌ تعذر: " + e.message
+              }
+              val f = apk
+              if (f != null) {
+                  Handler(Looper.getMainLooper()).post { ccInstallApk(ctx, f) }
+              }
+              return msg
+          }
+          EOF_K
+
+      - name: Patch ChatActivity.kt (tools in chat)
+        run: |
+          cat > /tmp/branch.kt <<'EOF_K'
+          val res = withContext(Dispatchers.IO) {
+              if (chosen.startsWith("TOOL_")) {
+                  val tr = ccToolCall(ctx, url, text, chosen)
+                  CcMsg("assistant", tr.text, tr.meta, media = tr.media)
+              } else {
+                  ccCall(url, text, chosen, history)
+              }
+          }
+          EOF_K
+          python3 - <<'EOF_PY'
+          import re
+          p = "app/src/main/java/com/chad/app/ChatActivity.kt"
+          s = open(p, encoding="utf-8").read()
+          if "CcMediaView" in s:
+              print("already patched")
+          else:
+              def need(c, msg):
+                  if not c:
+                      raise SystemExit("FAILED: " + msg)
+
+              def rep(old, new):
+                  global s
+                  need(s.count(old) == 1, "anchor missing or not unique: " + old[:70])
+                  s = s.replace(old, new, 1)
+
+              s, n = re.subn(r'val pkg: String = ""\s*\)', 'val pkg: String = "",\n    val media: String = ""\n)', s, count=1)
+              need(n == 1, "CcMsg data class (pkg field) not found")
+              rep('o.optString("p"))', 'o.optString("p"), o.optString("md"))')
+              rep('.put("p", it.pkg))', '.put("p", it.pkg).put("md", it.media))')
+              rep('"QA_AGENT" to "جودة"', '"QA_AGENT" to "جودة",\n    "TOOL_IMAGE" to "🎨 صورة",\n    "TOOL_TTS" to "🔊 صوت"')
+              rep('val res = withContext(Dispatchers.IO) { ccCall(url, text, chosen, history) }',
+                  open("/tmp/branch.kt", encoding="utf-8").read().rstrip("\n"))
+              rep('if (m.pkg.isNotEmpty()) {',
+                  'if (m.media.isNotEmpty()) {\n    CcMediaView(m.media)\n}\nif (m.pkg.isNotEmpty()) {')
+              open(p, "w", encoding="utf-8").write(s)
+              print("patched")
+          EOF_PY
+          grep -n "CcMediaView\|TOOL_IMAGE\|ccToolCall" app/src/main/java/com/chad/app/ChatActivity.kt | head -n 12
+
+      - name: Patch ChatActivity.kt (project memory, optional)
+        run: |
+          python3 - <<'EOF_PY'
+          p = "app/src/main/java/com/chad/app/ChatActivity.kt"
+          s = open(p, encoding="utf-8").read()
+          if "CcProject" in s:
+              print("memory: already present")
+          else:
+              def soft(old, new, label):
+                  global s
+                  if s.count(old) == 1:
+                      s = s.replace(old, new, 1)
+                      print("ok:", label)
+                  else:
+                      print("SKIP (anchor count=%d): %s" % (s.count(old), label))
+
+              soft('if (CcAtt.pending.isNotEmpty()) body.put("attachments", ccAttJson(CcAtt.pending))',
+                   'if (CcAtt.pending.isNotEmpty()) body.put("attachments", ccAttJson(CcAtt.pending))\n'
+                   '                  if (CcProject.json.isNotEmpty()) {\n'
+                   '                      try { body.put("project", JSONArray(CcProject.json)) } catch (e: Exception) { }\n'
+                   '                  }',
+                   "send project with request")
+              soft('attachments.clear()',
+                   'attachments.clear()\n'
+                   '                  val lastReset = msgs.indexOfLast { it.meta == "مشروع جديد" }\n'
+                   '                  CcProject.json = msgs.filterIndexed { i, m -> i > lastReset && m.pkg.isNotEmpty() }.lastOrNull()?.pkg.orEmpty()',
+                   "remember the last generated project")
+              soft('DropdownMenuItem(text = { Text("📥 تنزيل وتثبيت آخر APK") }',
+                   'DropdownMenuItem(text = { Text("🆕 مشروع جديد (نسيان الحالي)") }, onClick = {\n'
+                   '    menu = false\n'
+                   '    msgs.add(CcMsg("assistant", "بدأنا مشروعاً جديداً. لن أعدّل المشروع السابق بعد الآن.", "مشروع جديد"))\n'
+                   '    ccSave(prefs, msgs)\n'
+                   '})\n'
+                   'DropdownMenuItem(text = { Text("📥 تنزيل وتثبيت آخر APK") }',
+                   "new project menu item")
+              open(p, "w", encoding="utf-8").write(s)
+          EOF_PY
+
+      - name: Patch Maintenance.kt (self update button and notes)
+        run: |
+          cat > /tmp/upd.kt <<'EOF_K'
+          TextButton(onClick = {
+              run("البحث عن نسخة موقّعة") { ccSelfUpdate(ctx) }
+          }) { Text("⬆️ تحديث CHAD (نسخة موقّعة)", fontSize = 13.sp) }
+          EOF_K
+          python3 - <<'EOF_PY'
+          p = "app/src/main/java/com/chad/app/Maintenance.kt"
+          s = open(p, encoding="utf-8").read()
+          if "ccSelfUpdate" in s:
+              print("maintenance: already patched")
+          else:
+              a = 'Text("🚀 إجراءات الصيانة", fontSize = 14.sp)'
+              if s.count(a) == 1:
+                  s = s.replace(a, open("/tmp/upd.kt", encoding="utf-8").read().rstrip("\n") + "\n" + a, 1)
+                  print("update button: ok")
+              else:
+                  print("SKIP update button: anchor not found")
+              b = "• الأزرار أعلاه تشغّل workflows آمنة على GitHub."
+              if s.count(b) == 1:
+                  add = ("• تحديث التطبيق نفسه: اضغط «🏗️ بناء التطبيق»، وبعد نحو 4 دقائق اضغط «⬆️ تحديث CHAD». يعمل فقط مع النسخة الموقّعة (CHAD-signed): ثبّتها يدوياً مرة واحدة بعد حذف القديمة.\n"
+                         "• لو ظهر «تعارض مع الحزمة» عند التحديث فالنسخة المثبتة موقّعة بمفتاح مختلف: احذفها ثم ثبّت CHAD-signed.\n")
+                  s = s.replace(b, add + b, 1)
+                  print("notes: ok")
+              open(p, "w", encoding="utf-8").write(s)
+          EOF_PY
+
+      - name: Commit
+        run: |
+          git config user.name "chad-bot"
+          git config user.email "bot@users.noreply.github.com"
+          git add worker app
+          git commit -m "Tools in chat, self update, project memory, keep-alive" || echo "nothing to commit"
+          git pull --rebase --autostash origin main
+          git push origin HEAD:main
+
+      - name: Deploy
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+
+      - name: Smoke test
+        env:
+          APP_TOKEN: ${{ secrets.APP_TOKEN }}
+        run: |
+          U=https://chad-brain.issamfhd6.workers.dev
+          sleep 15
+          echo "== keep-alive: first byte of the response (20 = space = streaming works)"
+          curl -s -m 120 -X POST $U/api/agent -H "Content-Type: application/json" -H "X-CHAD-Key: $APP_TOKEN" \
+            -d '{"agent":"ANDROID_ARCHITECT","prompt":"say hi"}' | head -c 1 | od -An -tx1
+          echo "== project memory"
+          curl -s -m 120 -X POST $U/api/agent -H "Content-Type: application/json" -H "X-CHAD-Key: $APP_TOKEN" \
+            -d '{"agent":"ANDROID_ARCHITECT","prompt":"اذكر أسماء ملفات المشروع الحالي فقط","project":[{"path":"app/src/main/java/com/chad/generated/MainActivity.kt","content":"package com.chad.generated"},{"path":"app/src/main/java/com/chad/generated/TodoScreen.kt","content":"package com.chad.generated"}]}' -o /tmp/m.json || true
+          jq -r '"success=\(.success) provider=\(.provider)"' /tmp/m.json || head -c 300 /tmp/m.json
+          jq -r '(.content // .error // "")[0:250]' /tmp/m.json || true
+          echo "== image tool"
+          curl -s -m 150 -X POST $U/api/chat -H "Content-Type: application/json" -H "X-CHAD-Key: $APP_TOKEN" \
+            -d '{"task":"image","prompt":"قطة بيضاء تجلس على كرسي أزرق"}' -o /tmp/i.json || true
+          jq -r '"success=\(.success) provider=\(.provider) hasImageUrl=\((.imageUrl // "") | length > 0)"' /tmp/i.json || head -c 300 /tmp/i.json
+          jq -r '(.content // .error // "")[0:200]' /tmp/i.json || true
+          IMG=$(jq -r '.imageUrl // empty' /tmp/i.json || true)
+          if [ -n "$IMG" ]; then
+            curl -sL -m 90 -o /tmp/i.bin -w "download: http=%{http_code} bytes=%{size_download}\n" "$IMG" || true
+            file /tmp/i.bin || true
+          fi
+          echo "== speech tool"
+          curl -s -m 150 -X POST $U/api/chat -H "Content-Type: application/json" -H "X-CHAD-Key: $APP_TOKEN" \
+            -d '{"task":"audio_tts","prompt":"مرحبا بك في تطبيق تشاد"}' -o /tmp/t.json || true
+          jq -r '"success=\(.success) provider=\(.provider) mime=\(.audioMime) base64Length=\((.audioBase64 // "") | length)"' /tmp/t.json || head -c 300 /tmp/t.json
+          jq -r '(.error // "")[0:200]' /tmp/t.json || true
+          echo "== self update (is a CHAD-signed artifact available?)"
+          curl -s -m 60 -X POST $U/api/apk -H "Content-Type: application/json" -H "X-CHAD-Key: $APP_TOKEN" -d '{"repo":"self"}' -o /tmp/s.json || true
+          jq -r '"success=\(.success) name=\(.name) size=\(.size)"' /tmp/s.json || head -c 300 /tmp/s.json
+          jq -r '(.error // "")[0:250]' /tmp/s.json || true
+          echo "== stability"
+          sleep 20
+          A=$(curl -s -o /dev/null -w "%{http_code}" -H "X-CHAD-Key: $APP_TOKEN" $U/api/agent)
+          K=$(curl -s -o /dev/null -w "%{http_code}" $U/api/keystore)
+          echo "/api/agent = $A (expect 200), /api/keystore = $K (expect 403)"
+
+      - name: Trigger APK build (signing starts automatically after it)
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run android-build.yml --ref main
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Signing key handshake (proves stable signing is ready)
+        continue-on-error: true
+        run: |
+          TOKEN=$(curl -sf -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=chad-brain" | jq -r .value)
+          curl -s -m 30 -H "Authorization: Bearer $TOKEN" https://chad-brain.issamfhd6.workers.dev/api/keystore -o ks.json
+          jq -r '"keystore success=\(.success)"' ks.json
+          if [ "$(jq -r .success ks.json)" = "true" ]; then
+            jq -r .keystore ks.json | base64 -d > ks.p12
+            jq -r .pass ks.json > pass.txt
+            keytool -list -v -keystore ks.p12 -storepass "$(cat pass.txt)" | grep -E "Alias name|SHA256"
+            rm -f ks.json ks.p12 pass.txt
+          else
+            head -c 300 ks.json
+            echo
+          fi 
