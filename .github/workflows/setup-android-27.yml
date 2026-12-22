@@ -1,0 +1,1003 @@
+name: ZIP Projects + Tools Engine (setup-android-27)
+on: workflow_dispatch
+permissions:
+  contents: write
+  actions: write
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Write worker/tools2.js
+        run: |
+          cat > worker/tools2.js <<'EOF_T'
+          import { chatFailover } from "./providers.js";
+          import { compileMedia } from "./media.js";
+          import { cfImage } from "./mediagen.js";
+
+          const GEM = "https://generativelanguage.googleapis.com/v1beta/models/";
+          const MIMES = { mp3: "audio/mp3", mpeg: "audio/mp3", wav: "audio/wav", wave: "audio/wav", m4a: "audio/aac", aac: "audio/aac", mp4: "audio/aac", ogg: "audio/ogg", oga: "audio/ogg", opus: "audio/ogg", flac: "audio/flac", aiff: "audio/aiff", "3gp": "audio/aac", amr: "audio/aac" };
+
+          function ok(v) {
+            return !!v && v !== "none";
+          }
+
+          function short(e) {
+            return String(e && e.message ? e.message : e).slice(0, 90);
+          }
+
+          function cleanPrompt(t) {
+            return String(t || "").replace(/^["'`\s]+|["'`\s]+$/g, "").replace(/\s*\n+\s*/g, " ").slice(0, 900);
+          }
+
+          function imgPart(body) {
+            const b64 = String((body && body.imageBase64) || "");
+            if (b64.length < 100) return null;
+            const mime = /^image\/(jpeg|png|webp)$/.test(String(body.imageMime || "")) ? String(body.imageMime) : "image/jpeg";
+            return { type: "image_url", image_url: { url: "data:" + mime + ";base64," + b64 } };
+          }
+
+          function metaText(m) {
+            if (!m) return "";
+            if (typeof m === "string") return m.slice(0, 300);
+            try { return JSON.stringify(m).slice(0, 300); } catch (e) { return ""; }
+          }
+
+          async function analyze(env, body, kind) {
+            const part = imgPart(body);
+            if (!part) return { success: false, task: kind, error: "لم تصل صورة صالحة." };
+            const q = String(body.prompt || "").trim() || "صف هذه الصورة بالتفصيل، واذكر النصوص والعناصر المهمة فيها.";
+            let text = q + "\n\nأجب بنفس لغة السؤال (العربية إن كان السؤال عربياً).";
+            if (kind === "video_analyze") {
+              text = "This image is a frame taken from a video." + (body.videoMeta ? " Video info: " + metaText(body.videoMeta) + "." : "") + "\n\n" + text;
+            }
+            const r = await chatFailover(env, [{ role: "user", content: [{ type: "text", text: text }, part] }], { vision: true });
+            return { success: true, provider: r.provider, task: kind, content: r.content };
+          }
+
+          async function edit(env, body) {
+            const part = imgPart(body);
+            if (!part) return { success: false, task: "image_edit", error: "لم تصل صورة صالحة." };
+            const instr = String(body.prompt || "").trim();
+            if (!instr) return { success: false, task: "image_edit", error: "اكتب التعديل المطلوب." };
+            const sys = "You look at an image and an edit instruction. Write ONE detailed English prompt (max 90 words) for a text-to-image model that recreates the image faithfully (subject, composition, colors, style, setting) with the requested edit applied. Keep everything not mentioned in the edit unchanged. Output only the prompt.";
+            const r = await chatFailover(env, [
+              { role: "system", content: sys },
+              { role: "user", content: [{ type: "text", text: "Edit instruction (may be Arabic): " + instr }, part] }
+            ], { vision: true, maxTokens: 600 });
+            const p = cleanPrompt(r.content);
+            const errs = [];
+            const img = await cfImage(env, p, errs);
+            if (!img) return { success: false, task: "image_edit", error: "تعذر توليد الصورة: " + errs.slice(0, 3).join(" ; ") };
+            return {
+              success: true,
+              provider: img.provider,
+              task: "image_edit",
+              imageUrl: "data:" + img.mime + ";base64," + img.b64,
+              editPrompt: p,
+              content: "تم تطبيق التعديل بإعادة توليد الصورة بالذكاء الصنعي (ليس تعديلاً بكسلياً، فقد تختلف التفاصيل).\n\n🎯 الوصف المُستخدم: " + p
+            };
+          }
+
+          function parseScenes(text) {
+            try {
+              const s = String(text).indexOf("{");
+              const e = String(text).lastIndexOf("}");
+              const j = JSON.parse(String(text).slice(s, e + 1));
+              if (Array.isArray(j.scenes)) {
+                return j.scenes.map(cleanPrompt).filter(function (x) { return x.length > 10; });
+              }
+            } catch (x) {}
+            return [];
+          }
+
+          async function video(env, body) {
+            const idea = String(body.prompt || "").trim();
+            if (!idea) return { success: false, task: "video", error: "اكتب فكرة الفيديو." };
+            const n = Math.min(6, Math.max(2, parseInt(env.VIDEO_FRAMES, 10) || 4));
+            const sys = "You are a storyboard artist for a short silent video. Output ONLY valid JSON: {\"scenes\":[...]} with exactly " + n +
+              " detailed English image prompts (max 60 words each). All scenes keep the SAME main subject, setting and visual style, and show a clear progression of the action from start to end. Translate Arabic requests faithfully and never drop a requested subject.";
+            let scenes = [];
+            try {
+              const r = await chatFailover(env, [{ role: "system", content: sys }, { role: "user", content: idea.slice(0, 1200) }], { maxTokens: 1500 });
+              scenes = parseScenes(r.content);
+            } catch (e) {}
+            if (scenes.length < n) {
+              const base = (await compileMedia(env, "video", idea)) || idea;
+              scenes = [];
+              for (let i = 0; i < n; i++) scenes.push(base + ", scene " + (i + 1) + " of " + n + ", the action progresses");
+            }
+            scenes = scenes.slice(0, n);
+            const seed = 1 + Math.floor(Math.random() * 2000000000);
+            const errs = [];
+            const res = await Promise.all(scenes.map(function (p) { return cfImage(env, p, errs, seed); }));
+            const frames = [];
+            let prov = "";
+            res.forEach(function (r) {
+              if (r) {
+                frames.push("data:" + r.mime + ";base64," + r.b64);
+                prov = r.provider;
+              }
+            });
+            if (frames.length < 2) {
+              return { success: false, task: "video", error: "تعذر توليد مشاهد كافية: " + errs.slice(0, 3).join(" ; ") };
+            }
+            return {
+              success: true,
+              provider: prov,
+              task: "video",
+              frames: frames,
+              fps: 15,
+              secondsPerFrame: 2,
+              content: "🎞️ تم توليد " + frames.length + " مشاهد وستُدمج في فيديو.\n\n" + scenes.map(function (s, i) { return (i + 1) + ". " + s; }).join("\n")
+            };
+          }
+
+          function audioMime(f) {
+            const k = String(f || "").toLowerCase().replace(/^.*[\/.]/, "");
+            return MIMES[k] || "audio/mp3";
+          }
+
+          async function stt(env, body) {
+            const b64 = String(body.audioBase64 || "");
+            if (b64.length < 200) return { success: false, task: "audio_stt", error: "لم يصل ملف صوتي." };
+            const errs = [];
+            const mime = audioMime(body.audioFormat);
+            const q = "Transcribe this audio verbatim in its original language (Arabic stays Arabic). Output only the transcript text. If there are several speakers, label them. If there is no clear speech, say so in one short sentence.";
+            if (ok(env.GEMINI_API_KEY)) {
+              const models = [];
+              [env.GEMINI_MODEL, env.GEMINI_MODEL2, "gemini-2.5-flash", "gemini-2.5-flash-lite"].forEach(function (m) {
+                if (m && models.indexOf(m) < 0) models.push(m);
+              });
+              for (const m of models) {
+                try {
+                  const r = await fetch(GEM + m + ":generateContent", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json", "x-goog-api-key": env.GEMINI_API_KEY },
+                    body: JSON.stringify({ contents: [{ parts: [{ text: q }, { inline_data: { mime_type: mime, data: b64 } }] }] })
+                  });
+                  if (!r.ok) throw new Error("HTTP " + r.status);
+                  const j = await r.json();
+                  const parts = (j.candidates && j.candidates[0] && j.candidates[0].content && j.candidates[0].content.parts) || [];
+                  const t = parts.map(function (p) { return p.text || ""; }).join("").trim();
+                  if (!t) throw new Error("empty");
+                  return { success: true, provider: "gemini-stt:" + m, task: "audio_stt", content: t };
+                } catch (e) {
+                  errs.push(m + ": " + short(e));
+                }
+              }
+            }
+            if (env.AI) {
+              try {
+                const r = await env.AI.run("@cf/openai/whisper-large-v3-turbo", { audio: b64 });
+                const t = String((r && r.text) || "").trim();
+                if (t) return { success: true, provider: "cf:whisper", task: "audio_stt", content: t };
+                errs.push("whisper: empty");
+              } catch (e) {
+                errs.push("whisper: " + short(e));
+              }
+            }
+            return { success: false, task: "audio_stt", error: "تعذر تفريغ الصوت: " + errs.slice(0, 3).join(" ; ") };
+          }
+
+          export async function handleTool2(env, task, body) {
+            try {
+              if (task === "image_analyze" || task === "video_analyze") return await analyze(env, body, task);
+              if (task === "image_edit") return await edit(env, body);
+              if (task === "video") return await video(env, body);
+              if (task === "audio_stt") return await stt(env, body);
+            } catch (e) {
+              return { success: false, task: task, error: "تعذر التنفيذ: " + short(e) };
+            }
+            return { success: false, task: task, error: "مهمة غير معروفة" };
+          }
+          EOF_T
+          cp worker/tools2.js /tmp/tools2.mjs
+          node --check /tmp/tools2.mjs && echo "syntax ok: tools2.js"
+
+      - name: Write worker/memory.js and worker/publish.js
+        run: |
+          cat > worker/memory.js <<'EOF_M'
+          const SKIP = /^(\.github\/|settings\.gradle|build\.gradle\.kts|build\.gradle$|gradle\.properties|\.gitignore)/;
+
+          export function projectContext(project, prompt) {
+            if (!Array.isArray(project) || !project.length) return "";
+            const list = project.filter(function (f) { return f && typeof f.path === "string"; });
+            if (!list.length) return "";
+            const q = String(prompt || "").toLowerCase();
+            const score = function (f) {
+              const p = f.path.toLowerCase();
+              const base = p.split("/").pop().replace(/\.[^.]+$/, "");
+              let s = 0;
+              if (base.length > 2 && q.indexOf(base) >= 0) s += 100;
+              if (/androidmanifest\.xml$/.test(p)) s += 40;
+              if (/mainactivity/.test(p)) s += 30;
+              if (/app\/build\.gradle/.test(p)) s += 20;
+              if (/\.(kt|java)$/.test(p)) s += 10;
+              return s - Math.min(String(f.content || "").length, 20000) / 5000;
+            };
+            const sorted = list.slice().sort(function (a, b) { return score(b) - score(a); });
+            let out =
+              "CURRENT PROJECT (the user is working on this project). Use it as context. " +
+              "Keep the project's existing package names, folder structure and build setup. " +
+              "If you output files, output ONLY changed or new files with COMPLETE content in the same === FILE: path === format, never repeat unchanged files.\n" +
+              "Files (" + list.length + "): " + list.slice(0, 200).map(function (f) { return f.path; }).join(", ") + "\n";
+            let total = 0;
+            for (const f of sorted) {
+              if (SKIP.test(f.path)) continue;
+              const full = String(f.content || "");
+              const c = full.slice(0, 7000);
+              if (total + c.length > 30000) continue;
+              total += c.length;
+              out += "=== FILE: " + f.path + " ===\n" + c + (full.length > c.length ? "\n[... truncated]" : "") + "\n=== END ===\n";
+            }
+            return out;
+          }
+
+          export function mergeFiles(oldFiles, newFiles) {
+            const map = new Map();
+            (oldFiles || []).forEach(function (f) {
+              if (f && typeof f.path === "string") map.set(f.path, { path: f.path, content: String(f.content || "") });
+            });
+            (newFiles || []).forEach(function (f) {
+              if (f && typeof f.path === "string") map.set(f.path, f);
+            });
+            return Array.from(map.values()).slice(0, 400);
+          }
+          EOF_M
+          cat > worker/publish.js <<'EOF_P'
+          const GH = "https://api.github.com";
+
+          function sleep(ms) {
+            return new Promise(function (r) { setTimeout(r, ms); });
+          }
+
+          async function gh(env, method, path, body) {
+            const r = await fetch(GH + path, {
+              method: method,
+              headers: {
+                Authorization: "Bearer " + env.GH_PUBLISH_TOKEN,
+                Accept: "application/vnd.github+json",
+                "User-Agent": "chad-brain",
+                "X-GitHub-Api-Version": "2022-11-28",
+                "Content-Type": "application/json"
+              },
+              body: body ? JSON.stringify(body) : undefined
+            });
+            const t = await r.text();
+            let j = {};
+            try { j = JSON.parse(t); } catch (e) {}
+            if (!r.ok) {
+              const e = new Error((j && j.message) || ("HTTP " + r.status));
+              e.status = r.status;
+              throw e;
+            }
+            return j;
+          }
+
+          function cleanName(n) {
+            const s = String(n || "chad-app").toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 30);
+            return s || "chad-app";
+          }
+
+          function okPath(p) {
+            return /^[A-Za-z0-9_.\/-]+$/.test(p) && p.indexOf("..") < 0 && p.charAt(0) !== "/" && p.length < 160;
+          }
+
+          function explain(e) {
+            if (e.status === 401) return "توكن GitHub غير صالح أو منتهي. جدّد GH_PUBLISH_TOKEN.";
+            if (e.status === 403) return "صلاحيات التوكن غير كافية (يلزم repo و workflow) أو تجاوزت حد GitHub: " + e.message;
+            if (e.status === 422) return "تعذر إنشاء المستودع أو رفع الملفات: " + e.message;
+            return "خطأ GitHub: " + e.message;
+          }
+
+          export async function handlePublish(body, env) {
+            if (!env.GH_PUBLISH_TOKEN) {
+              return { success: false, error: "لم يُضبط توكن GitHub (GH_PUBLISH_TOKEN) على الخادم." };
+            }
+            const raw = Array.isArray(body.files) ? body.files : [];
+            const files = [];
+            for (const f of raw.slice(0, 400)) {
+              const p = String((f && f.path) || "");
+              if (!okPath(p)) continue;
+              const c = String(f.content || "").slice(0, 250000);
+              files.push({ path: p, content: c.length ? c : "\n" });
+            }
+            if (!files.length) return { success: false, error: "لا توجد ملفات صالحة للرفع (files)." };
+            try {
+              const me = await gh(env, "GET", "/user");
+              const login = me.login;
+              let name = cleanName(body.name) + "-" + Date.now().toString(36);
+              const isPrivate = env.PUBLISH_PRIVATE === "true";
+              let repo;
+              try {
+                repo = await gh(env, "POST", "/user/repos", { name: name, description: "Generated by CHAD A.V.S", private: isPrivate, auto_init: true });
+              } catch (e) {
+                if (e.status !== 422) throw e;
+                name = name + "x";
+                repo = await gh(env, "POST", "/user/repos", { name: name, description: "Generated by CHAD A.V.S", private: isPrivate, auto_init: true });
+              }
+              const rp = "/repos/" + login + "/" + repo.name;
+              const branch = repo.default_branch || "main";
+              let ref = null;
+              for (let i = 0; i < 6; i++) {
+                try {
+                  ref = await gh(env, "GET", rp + "/git/ref/heads/" + branch);
+                  break;
+                } catch (e) {
+                  if (i === 5) throw e;
+                  await sleep(1200);
+                }
+              }
+              const parentSha = ref.object.sha;
+              const parent = await gh(env, "GET", rp + "/git/commits/" + parentSha);
+              const tree = await gh(env, "POST", rp + "/git/trees", {
+                base_tree: parent.tree.sha,
+                tree: files.map(function (f) { return { path: f.path, mode: "100644", type: "blob", content: f.content }; })
+              });
+              const commit = await gh(env, "POST", rp + "/git/commits", { message: "Add generated project (CHAD)", tree: tree.sha, parents: [parentSha] });
+              await gh(env, "PATCH", rp + "/git/refs/heads/" + branch, { sha: commit.sha, force: false });
+              const url = "https://github.com/" + login + "/" + repo.name;
+              return { success: true, name: repo.name, repoUrl: url, actionsUrl: url + "/actions", files: files.length };
+            } catch (e) {
+              return { success: false, error: explain(e) };
+            }
+          }
+          EOF_P
+          for f in memory publish; do
+            cp worker/$f.js /tmp/$f.mjs
+            node --check /tmp/$f.mjs && echo "syntax ok: $f.js"
+          done
+
+      - name: Patch mediagen.js and entry.js
+        run: |
+          python3 - <<'EOF_PY'
+          p = "worker/mediagen.js"
+          s = open(p, encoding="utf-8").read()
+          if "export { cfImage" in s:
+              print("mediagen: already patched")
+          else:
+              a = "async function cfImage(env, prompt, errs) {"
+              assert s.count(a) == 1, "cfImage signature not found"
+              s = s.replace(a, "async function cfImage(env, prompt, errs, seed) {", 1)
+              b = 'if (m.indexOf("flux") >= 0) input.steps = 4;'
+              assert s.count(b) == 1, "flux steps line not found"
+              s = s.replace(b, b + "\n                if (seed) input.seed = seed;", 1)
+              s = s.rstrip("\n") + "\n\nexport { cfImage };\n"
+              open(p, "w", encoding="utf-8").write(s)
+              print("mediagen: patched")
+
+          p = "worker/entry.js"
+          s = open(p, encoding="utf-8").read()
+          if "handleTool2" in s:
+              print("entry: already patched")
+          else:
+              a = 'import base from "./index.js";'
+              assert a in s, "import anchor not found in entry.js"
+              s = s.replace(a, a + '\nimport { handleTool2 } from "./tools2.js";', 1)
+              b = 'let used = "";'
+              assert s.count(b) == 1, "chat anchor not found in entry.js"
+              block = ('if (body && ["image_analyze", "image_edit", "video_analyze", "video", "audio_stt"].indexOf(task) >= 0) {\n'
+                       '  return J(await handleTool2(env, task, body), 200);\n'
+                       '}\n')
+              s = s.replace(b, block + b, 1)
+              open(p, "w", encoding="utf-8").write(s)
+              print("entry: patched")
+          EOF_PY
+          for f in mediagen entry; do
+            cp worker/$f.js /tmp/$f.mjs
+            node --check /tmp/$f.mjs && echo "syntax ok: $f.js"
+          done
+
+      - name: Patch quality.js and agents.js (uploaded projects)
+        run: |
+          cat > /tmp/custom.js <<'EOF_C'
+
+          export const PACKAGER_PROMPT_CUSTOM = [
+            "You are modifying an EXISTING Android project given as CURRENT PROJECT.",
+            "Keep its package names, folder structure, libraries, UI technology (Compose or XML Views) and build setup.",
+            "Output ONLY the files you change or add, each with its COMPLETE new content (no TODO, no placeholders, no '...'), under app/: Kotlin, Java, XML layouts/values/drawables, AndroidManifest.xml if needed, and app/build.gradle(.kts) only when a dependency must be added.",
+            "Never change Gradle, AGP or Kotlin versions, root build files or workflows.",
+            "Write every import explicitly and match the existing code style.",
+            "Format EXACTLY for every file:\n=== FILE: path/to/file ===\n<raw file content, no markdown fences>\n=== END ===",
+            "Write one short Arabic line before the files and 2-3 short Arabic notes after them."
+          ].join(" ");
+
+          export function isCustomProject(ex) {
+            if (!Array.isArray(ex)) return false;
+            let g = null;
+            ex.forEach(function (f) {
+              if (f && /^app\/build\.gradle(\.kts)?$/.test(String(f.path || ""))) g = f;
+            });
+            return !!g && String(g.content || "").indexOf("generated-by-chad") < 0;
+          }
+
+          function addDeps(g, deps) {
+            const missing = deps.filter(function (d) {
+              return g.content.indexOf(d.split(":").slice(0, 2).join(":")) < 0;
+            });
+            if (!missing.length) return [];
+            const m = /dependencies\s*\{/.exec(g.content);
+            if (!m) return [];
+            const kts = /\.kts$/.test(g.path);
+            const lines = missing.map(function (d) {
+              return kts ? '    implementation("' + d + '")' : '    implementation "' + d + '"';
+            }).join("\n");
+            const at = m.index + m[0].length;
+            g.content = g.content.slice(0, at) + "\n" + lines + g.content.slice(at);
+            return missing;
+          }
+
+          function bracketIssues(map, changed) {
+            const out = [];
+            changed.forEach(function (p) {
+              const f = map.get(p);
+              if (!f || !/\.kt$/.test(p)) return;
+              const clean = strip(f.content);
+              [["{", "}"], ["(", ")"], ["[", "]"]].forEach(function (q) {
+                const a = clean.split(q[0]).length - 1;
+                const b = clean.split(q[1]).length - 1;
+                if (a !== b) out.push(p + ": عدد الأقواس " + q[0] + q[1] + " غير متوازن (" + a + " مقابل " + b + ")");
+              });
+            });
+            return out;
+          }
+
+          async function buildCustom(env, ex, parsed, name, prompt) {
+            const map = new Map();
+            ex.forEach(function (f) {
+              if (f && typeof f.path === "string" && f.path.indexOf("..") < 0) {
+                map.set(f.path, { path: f.path, content: String(f.content || "") });
+              }
+            });
+            const changed = new Set();
+            parsed.files.forEach(function (f) {
+              let p = f.path;
+              if (/\.kt$/.test(p) && !/^app\//.test(p)) p = kotlinPath({ path: p, content: f.content });
+              if (!/^app\//.test(p) || !/\.(kt|java|xml|kts|gradle|json|properties|pro|txt)$/.test(p)) return;
+              map.set(p, { path: p, content: f.content });
+              changed.add(p);
+            });
+            const gk0 = map.get("app/build.gradle.kts") || map.get("app/build.gradle");
+            const noM3 = !(gk0 && /material3/.test(gk0.content));
+            const declared = new Set();
+            map.forEach(function (f) {
+              if (/\.kt$/.test(f.path)) collectDeclared(f.content, declared);
+            });
+            const report = { imports: 0 };
+            changed.forEach(function (p) {
+              const f = map.get(p);
+              if (/\.kt$/.test(p)) {
+                const r = fixImports(f.content, declared, { noM3: noM3 });
+                f.content = r.src;
+                report.imports += r.added;
+              }
+            });
+            let issues = bracketIssues(map, changed);
+            let repairs = 0;
+            if (issues.length) {
+              try {
+                let ctx = "PROBLEMS TO FIX:\n- " + issues.slice(0, 8).join("\n- ") + "\n\nCURRENT FILES:\n";
+                let total = 0;
+                changed.forEach(function (p) {
+                  const f = map.get(p);
+                  if (!f || total > 20000) return;
+                  total += f.content.length;
+                  ctx += "=== FILE: " + p + " ===\n" + f.content + "\n=== END ===\n";
+                });
+                const r = await chatFailover(env, [
+                  { role: "system", content: PACKAGER_PROMPT_CUSTOM + " You are now FIXING the files below so they compile. Output only the files you changed, with complete content." },
+                  { role: "user", content: ctx }
+                ]);
+                splitBlocks(r.content).files.forEach(function (f) {
+                  if (changed.has(f.path)) map.set(f.path, { path: f.path, content: f.content });
+                });
+                issues = bracketIssues(map, changed);
+                repairs++;
+              } catch (e) {}
+            }
+            let depsAdded = [];
+            const gk = map.get("app/build.gradle.kts") || map.get("app/build.gradle");
+            if (gk) {
+              const kt = Array.from(changed).filter(function (p) { return /\.kt$/.test(p); }).map(function (p) { return map.get(p); });
+              depsAdded = addDeps(gk, depsFor(kt).filter(function (d) { return d.split(":").length >= 3; }));
+            }
+            const have = new Set(Array.from(map.keys()));
+            const hasWf = Array.from(have).some(function (p) { return p.indexOf(".github/workflows/") === 0; });
+            scaffold(name).forEach(function (f) {
+              if (f.path.indexOf(".github/workflows/") === 0) {
+                if (hasWf) return;
+              } else {
+                const base = f.path.replace(/\.kts$/, "");
+                if (have.has(f.path) || have.has(base) || have.has(base + ".kts")) return;
+              }
+              map.set(f.path, f);
+            });
+            const files = Array.from(map.values());
+            const notes = parsed.notes ? parsed.notes + "\n\n" : "";
+            const list = Array.from(changed).map(function (p) { return "- " + p; }).join("\n");
+            let q = "";
+            if (report.imports) q += "\n🛠️ أُضيف " + report.imports + " استيراد ناقص تلقائياً.";
+            if (depsAdded.length) q += "\n📚 أُضيفت مكتبات إلى build.gradle: " + depsAdded.join("، ");
+            if (repairs) q += "\n🤖 أُجريت مراجعة بالذكاء الصنعي لإصلاح الأقواس.";
+            if (issues.length) q += "\n⚠️ ملاحظات متبقية:\n- " + issues.slice(0, 3).join("\n- ");
+            const summary = notes + "✏️ الملفات المعدّلة أو الجديدة (" + changed.size + "):\n" + list + q +
+              "\n\nالمشروع كاملاً (" + files.length + " ملف) جاهز: «حفظ المشروع ZIP» أو «🚀 ابنِ على GitHub».\n" +
+              "تنبيه: الملفات الثنائية (صور وخطوط) لا تُنقل. إن احتاجها مشروعك فانسخ الملفات المعدّلة فوق مشروعك الأصلي.";
+            return { name: name, files: files, summary: summary };
+          }
+          EOF_C
+          python3 - <<'EOF_PY'
+          import re
+          p = "worker/quality.js"
+          s = open(p, encoding="utf-8").read()
+          if "buildCustom" in s:
+              print("quality: already patched")
+          else:
+              def rep(old, new):
+                  global s
+                  assert s.count(old) == 1, "anchor missing or not unique: " + old[:70]
+                  s = s.replace(old, new, 1)
+              rep("function fixImports(src, declared) {", "function fixImports(src, declared, custom) {")
+              rep('if (m && (m[2] === "*" || M3.has(m[2]))) {', 'if (m && !custom && (m[2] === "*" || M3.has(m[2]))) {')
+              s, n = re.subn(r'(const path = r\[1\];\n)(\s*)(if \(names\.has\(name\)\) return;)',
+                             lambda m: m.group(1) + m.group(2) + 'if (custom && custom.noM3 && path.indexOf("androidx.compose.material3.") === 0) return;\n' + m.group(2) + m.group(3),
+                             s, count=1)
+              assert n == 1, "T.forEach anchor not found"
+              rep(r"&& !/OptIn\s*\(/.test(src)) {", r"&& !/OptIn\s*\(/.test(src) && !(custom && custom.noM3)) {")
+              s, n = re.subn(r'(function buildGradle\(pkg, deps\) \{\s*const L = \[\s*)"plugins \{",',
+                             lambda m: m.group(1) + '"// generated-by-chad",\n    "plugins {",', s, count=1)
+              assert n == 1, "buildGradle marker anchor not found"
+              rep('if (!parsed.files.length) return { name: name, files: [], summary: raw };',
+                  'if (!parsed.files.length) return { name: name, files: [], summary: raw };\n'
+                  '  const exIn = Array.isArray(existing) ? existing : [];\n'
+                  '  if (isCustomProject(exIn)) return await buildCustom(env, exIn, parsed, name, prompt);')
+              s = s.rstrip("\n") + "\n" + open("/tmp/custom.js", encoding="utf-8").read()
+              open(p, "w", encoding="utf-8").write(s)
+              print("quality: patched")
+
+          p = "worker/agents.js"
+          s = open(p, encoding="utf-8").read()
+          if "isCustomProject" in s:
+              print("agents: already patched")
+          else:
+              def rep2(old, new):
+                  global s
+                  assert s.count(old) == 1, "anchor missing or not unique: " + old[:70]
+                  s = s.replace(old, new, 1)
+              rep2('import { PACKAGER_PROMPT_V2, buildQualityPackage } from "./quality.js";',
+                   'import { PACKAGER_PROMPT_V2, PACKAGER_PROMPT_CUSTOM, isCustomProject, buildQualityPackage } from "./quality.js";')
+              rep2("if (!SYSTEMS[agent]) agent = route(prompt);",
+                   'if (!SYSTEMS[agent]) agent = (Array.isArray(body.project) && body.project.length && /(عدل|عدّل|أضف|اضف|غير|غيّر|احذف|أصلح|اصلح|حسن|حسّن|حول|حوّل|add |change|fix|modify|refactor|update|remove|implement|create)/i.test(prompt)) ? "PACKAGER_AGENT" : route(prompt);')
+              rep2('const messages = [{ role: "system", content: SYSTEMS[agent] }];',
+                   'const messages = [{ role: "system", content: (agent === "PACKAGER_AGENT" && isCustomProject(body.project)) ? PACKAGER_PROMPT_CUSTOM : SYSTEMS[agent] }];')
+              n = s.count("projectContext(body.project)")
+              s = s.replace("projectContext(body.project)", "projectContext(body.project, prompt)")
+              print("projectContext calls updated:", n)
+              open(p, "w", encoding="utf-8").write(s)
+              print("agents: patched")
+          EOF_PY
+          for f in quality agents; do
+            cp worker/$f.js /tmp/$f.mjs
+            node --check /tmp/$f.mjs && echo "syntax ok: $f.js"
+          done
+
+      - name: Offline tests (before deploying)
+        run: |
+          rm -rf /tmp/wt && mkdir -p /tmp/wt
+          cp worker/*.js /tmp/wt/
+          echo '{"type":"module"}' > /tmp/wt/package.json
+          cat > /tmp/wt/t.mjs <<'EOF_T'
+          import { handleTool2 } from "./tools2.js";
+          import { buildQualityPackage, isCustomProject } from "./quality.js";
+          import { projectContext } from "./memory.js";
+          import { handlePublish } from "./publish.js";
+
+          function fail(m) {
+            console.error("FAIL: " + m);
+            process.exit(1);
+          }
+          function enc(bytes) {
+            let s = "";
+            for (let i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]);
+            return btoa(s);
+          }
+
+          let chatReply = "أحمر";
+          const gh = [];
+          globalThis.fetch = async function (url, init) {
+            const u = String(url);
+            const m = (init && init.method) || "GET";
+            if (u.indexOf("api.github.com") >= 0) {
+              gh.push(m + " " + u.replace("https://api.github.com", ""));
+              if (m === "GET" && u.endsWith("/user")) return new Response(JSON.stringify({ login: "u" }), { status: 200 });
+              if (m === "POST" && u.endsWith("/user/repos")) return new Response(JSON.stringify({ name: "chad-app-x", default_branch: "main" }), { status: 200 });
+              if (u.indexOf("/git/ref/") >= 0) return new Response(JSON.stringify({ object: { sha: "s1" } }), { status: 200 });
+              if (m === "GET" && u.indexOf("/git/commits/") >= 0) return new Response(JSON.stringify({ tree: { sha: "t1" } }), { status: 200 });
+              if (u.endsWith("/git/trees")) {
+                const b = JSON.parse(init.body);
+                return new Response(JSON.stringify({ sha: "t2", n: b.tree.length }), { status: 200 });
+              }
+              if (m === "POST" && u.endsWith("/git/commits")) return new Response(JSON.stringify({ sha: "c2" }), { status: 200 });
+              if (m === "PATCH") return new Response("{}", { status: 200 });
+              return new Response("{}", { status: 404 });
+            }
+            if (u.indexOf("chat/completions") >= 0) {
+              return new Response(JSON.stringify({ choices: [{ message: { content: chatReply } }] }), { status: 200 });
+            }
+            if (u.indexOf(":generateContent") >= 0) {
+              return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: "مرحبا بك" }] } }] }), { status: 200 });
+            }
+            return new Response("{}", { status: 404 });
+          };
+
+          const jpg = new Uint8Array(3000);
+          jpg[0] = 0xFF;
+          jpg[1] = 0xD8;
+          const env = { GEMINI_API_KEY: "k", AI: { run: async function () { return { image: enc(jpg) }; } } };
+          const B = "A".repeat(400);
+
+          const a = await handleTool2(env, "image_analyze", { prompt: "ما اللون؟", imageBase64: B, imageMime: "image/png" });
+          if (!a.success || a.content !== "أحمر") fail("analyze");
+          const na = await handleTool2(env, "image_analyze", { prompt: "x" });
+          if (na.success !== false) fail("analyze without image");
+          const ed = await handleTool2(env, "image_edit", { prompt: "اجعل الخلفية زرقاء", imageBase64: B });
+          if (!ed.success || ed.imageUrl.indexOf("data:image/jpeg;base64,") !== 0 || !ed.editPrompt) fail("edit");
+          chatReply = '{"scenes":["a red ball rolling on green grass in a sunny park","the red ball bounces higher on the grass","the red ball flies over a small fence","the red ball lands in a wooden basket"]}';
+          const v = await handleTool2(env, "video", { prompt: "كرة حمراء" });
+          if (!v.success || v.frames.length !== 4 || v.fps !== 15 || v.frames[0].indexOf("data:image/jpeg") !== 0) fail("video");
+          const st = await handleTool2(env, "audio_stt", { audioBase64: B, audioFormat: "wav" });
+          if (!st.success || st.content !== "مرحبا بك") fail("stt");
+          const nst = await handleTool2({}, "audio_stt", { audioBase64: B });
+          if (nst.success !== false) fail("stt without keys");
+
+          const ex = [
+            { path: "settings.gradle", content: "include ':app'\n" },
+            { path: "build.gradle", content: "// root\n" },
+            { path: "app/build.gradle", content: "plugins {\n id 'com.android.application'\n}\nandroid { namespace 'com.demo' }\ndependencies {\n    implementation 'androidx.appcompat:appcompat:1.6.1'\n}\n" },
+            { path: "app/src/main/AndroidManifest.xml", content: "<manifest/>" },
+            { path: "app/src/main/res/layout/activity_main.xml", content: "<LinearLayout/>" },
+            { path: "app/src/main/java/com/demo/MainActivity.kt", content: "package com.demo\n\nclass MainActivity : AppCompatActivity() {\n}\n" }
+          ];
+          if (!isCustomProject(ex)) fail("custom project detection");
+          if (isCustomProject([{ path: "app/build.gradle.kts", content: "// generated-by-chad\nplugins {}" }])) fail("generated project must not be custom");
+          const model = "سطر\n=== FILE: app/src/main/java/com/demo/MainActivity.kt ===\npackage com.demo\n\nclass MainActivity : AppCompatActivity() {\n    fun hi() { Toast.makeText(this, \"x\", Toast.LENGTH_SHORT).show() }\n}\n=== END ===\nملاحظة";
+          const q = await buildQualityPackage({}, model, "Demo", "أضف Toast", ex);
+          const gradle = q.files.filter(function (f) { return f.path === "app/build.gradle"; })[0];
+          const main = q.files.filter(function (f) { return f.path.endsWith("MainActivity.kt"); })[0];
+          if (!gradle || gradle.content !== ex[2].content) fail("custom gradle must stay untouched");
+          if (!main || main.content.indexOf("import android.widget.Toast") < 0) fail("custom import fix");
+          if (!q.files.some(function (f) { return f.path === "app/src/main/res/layout/activity_main.xml"; })) fail("layout kept");
+          if (!q.files.some(function (f) { return f.path === ".github/workflows/build.yml"; })) fail("workflow added");
+          if (q.files.some(function (f) { return f.path === "settings.gradle.kts"; })) fail("must not add settings.gradle.kts");
+
+          const gen = [
+            "=== FILE: MainActivity.kt ===",
+            "package com.chad.generated",
+            "",
+            "class MainActivity : ComponentActivity() {",
+            "    override fun onCreate(savedInstanceState: Bundle?) {",
+            "        super.onCreate(savedInstanceState)",
+            "        setContent { MaterialTheme { Text(\"hi\") } }",
+            "    }",
+            "}",
+            "=== END ==="
+          ].join("\n");
+          const g = await buildQualityPackage({}, gen, "T", "x", undefined);
+          const gg = g.files.filter(function (f) { return f.path === "app/build.gradle.kts"; })[0];
+          if (!gg || gg.content.indexOf("generated-by-chad") < 0) fail("generated marker");
+
+          const many = [];
+          for (let i = 0; i < 30; i++) many.push({ path: "app/src/F" + i + ".kt", content: "x".repeat(5000) });
+          many.push({ path: "app/src/TodoScreen.kt", content: "UNIQUE_MARKER" + "y".repeat(4000) });
+          const ctxt = projectContext(many, "عدّل TodoScreen");
+          if (ctxt.indexOf("UNIQUE_MARKER") < 0) fail("context must prioritize the file named in the request");
+          if (ctxt.length > 33000) fail("context too large");
+
+          const files = [];
+          for (let i = 0; i < 60; i++) files.push({ path: "app/src/f" + i + ".kt", content: "x" });
+          const pub = await handlePublish({ name: "t", files: files }, { GH_PUBLISH_TOKEN: "t" });
+          if (!pub.success || pub.files !== 60) fail("publish 60 files: " + JSON.stringify(pub));
+          if (gh.length > 8) fail("publish must use few API calls, used " + gh.length);
+          console.log("TEST OK (publish used " + gh.length + " GitHub calls)");
+          EOF_T
+          node /tmp/wt/t.mjs
+
+      - name: Patch Attach.kt, ChatActivity.kt and PackageExport.kt
+        run: |
+          cat > /tmp/zip.kt <<'EOF_K'
+
+          private val CC_ZIP_SKIP = Regex("(^|/)(build|\\.gradle|\\.git|\\.idea|node_modules|__MACOSX|\\.cxx|captures|\\.kotlin)/")
+          private const val CC_ZIP_FILE_MAX = 80000
+          private const val CC_ZIP_PROJECT_MAX = 230000
+
+          private fun ccAttReadLimited(z: ZipInputStream, limit: Int): ByteArray {
+              val bos = ByteArrayOutputStream()
+              val buf = ByteArray(8192)
+              var n = 0
+              while (n < limit) {
+                  val k = z.read(buf, 0, minOf(buf.size, limit - n))
+                  if (k < 0) break
+                  bos.write(buf, 0, k)
+                  n += k
+              }
+              return bos.toByteArray()
+          }
+
+          private fun ccAttZip(ctx: Context, uri: Uri, name: String): List<CcAttach> {
+              val textExt = CC_TEXT_EXT + setOf("pro", "gitignore")
+              val all = ArrayList<Pair<String, String>>()
+              val tree = ArrayList<String>()
+              var bigSkipped = 0
+              ctx.contentResolver.openInputStream(uri)?.use { raw ->
+                  ZipInputStream(raw.buffered()).use { z ->
+                      var e = z.nextEntry
+                      var seen = 0
+                      while (e != null && seen < 4000) {
+                          seen++
+                          if (!e.isDirectory) {
+                              val path = e.name.replace('\\', '/').trimStart('/')
+                              if (!path.contains("..") && !CC_ZIP_SKIP.containsMatchIn(path)) {
+                                  tree.add(path)
+                                  val base = path.substringAfterLast('/')
+                                  val ext = base.substringAfterLast('.', "").lowercase()
+                                  if (ext in textExt) {
+                                      val bytes = ccAttReadLimited(z, CC_ZIP_FILE_MAX + 1)
+                                      if (bytes.size > CC_ZIP_FILE_MAX) bigSkipped++
+                                      else all.add(Pair(path, String(bytes, Charsets.UTF_8)))
+                                  }
+                              }
+                          }
+                          e = z.nextEntry
+                      }
+                  }
+              }
+              if (tree.isEmpty()) throw Exception("الأرشيف فارغ أو غير قابل للقراءة")
+              val isAndroid = tree.any {
+                  val b = it.substringAfterLast('/')
+                  b == "AndroidManifest.xml" || b == "build.gradle" || b == "build.gradle.kts" || b == "settings.gradle" || b == "settings.gradle.kts"
+              }
+              if (isAndroid) {
+                  val appCfg = tree.firstOrNull {
+                      it == "app/build.gradle" || it == "app/build.gradle.kts" || it.endsWith("/app/build.gradle") || it.endsWith("/app/build.gradle.kts")
+                  }
+                  val settings = tree.filter {
+                      val b = it.substringAfterLast('/')
+                      b == "settings.gradle" || b == "settings.gradle.kts"
+                  }.minByOrNull { it.count { c -> c == '/' } }
+                  val prefix = when {
+                      appCfg != null -> appCfg.substringBefore("app/build.gradle")
+                      settings != null && settings.contains('/') -> settings.substringBeforeLast('/') + "/"
+                      else -> ""
+                  }
+                  val arr = JSONArray()
+                  var total = 0
+                  var dropped = 0
+                  for ((p0, c) in all) {
+                      if (prefix.isNotEmpty() && !p0.startsWith(prefix)) {
+                          dropped++
+                          continue
+                      }
+                      val p = p0.removePrefix(prefix)
+                      if (total + c.length > CC_ZIP_PROJECT_MAX) {
+                          dropped++
+                          continue
+                      }
+                      total += c.length
+                      arr.put(JSONObject().put("path", p).put("content", c))
+                  }
+                  if (arr.length() == 0) throw Exception("لم أجد ملفات مصدر قابلة للقراءة في المشروع")
+                  val skipped = dropped + bigSkipped
+                  val label = name + (if (skipped > 0) " — تخطّيتُ " + skipped + " ملفاً كبيراً أو زائداً" else "")
+                  return listOf(CcAttach(label, "project", "application/json", arr.toString()))
+              }
+              if (all.isEmpty()) throw Exception("الأرشيف لا يحتوي ملفات نصية مدعومة")
+              val out = ArrayList<CcAttach>()
+              val sb = StringBuilder("محتويات الأرشيف «" + name + "» (" + tree.size + " ملف):\n")
+              tree.take(120).forEach { sb.append("- ").append(it).append('\n') }
+              var part = 1
+              fun flush() {
+                  if (sb.isNotEmpty()) {
+                      out.add(CcAttach(name + " (" + part + ")", "text", "text/plain", sb.toString().take(14000)))
+                      part++
+                      sb.setLength(0)
+                  }
+              }
+              for ((p, c) in all) {
+                  val block = "\n=== " + p + " ===\n" + c.take(6000)
+                  if (sb.length + block.length > 13500) {
+                      flush()
+                      if (out.size >= 2) break
+                  }
+                  sb.append(block)
+              }
+              if (out.size < 2) flush()
+              return out.take(2)
+          }
+          EOF_K
+          python3 - <<'EOF_PY'
+          import re
+          base = "app/src/main/java/com/chad/app/"
+
+          p = base + "Attach.kt"
+          s = open(p, encoding="utf-8").read()
+          if "ccAttZip" in s:
+              print("Attach: already patched")
+          else:
+              s, n = re.subn(r'(return when \{\n)(\s*)(mime\.startsWith\("image/"\) ->)',
+                             lambda m: m.group(1) + m.group(2) + 'ext == "zip" || mime == "application/zip" || mime == "application/x-zip-compressed" -> ccAttZip(ctx, uri, name)\n' + m.group(2) + m.group(3),
+                             s, count=1)
+              assert n == 1, "ccAttLoad when-branch not found in Attach.kt"
+              s = s.rstrip("\n") + "\n" + open("/tmp/zip.kt", encoding="utf-8").read()
+              open(p, "w", encoding="utf-8").write(s)
+              print("Attach: patched")
+
+          p = base + "ChatActivity.kt"
+          s = open(p, encoding="utf-8").read()
+          if 'a.kind == "project"' in s:
+              print("ChatActivity: zip handling already present")
+          else:
+              old = "{ list -> attachments.addAll(list) }"
+              assert s.count(old) == 1, "picker callback not found in ChatActivity.kt (run setup-android-24 first)"
+              new = ("{ list ->\n"
+                     "    list.forEach { a ->\n"
+                     '        if (a.kind == "project") {\n'
+                     "            val cnt = try { JSONArray(a.data).length() } catch (e: Exception) { 0 }\n"
+                     '            msgs.add(CcMsg("assistant", "📦 تم تحميل المشروع «" + a.name + "» (" + cnt + " ملف).\\nاكتب ما تريده: شرح المشروع، إضافة ميزة، تعديل شاشة، أو إصلاح خطأ. وبعد التعديل اضغط «🚀 ابنِ على GitHub».", "مشروع مرفوع", pkg = a.data))\n'
+                     "            ccSave(prefs, msgs)\n"
+                     "        } else {\n"
+                     "            attachments.add(a)\n"
+                     "        }\n"
+                     "    }\n"
+                     "}")
+              s = s.replace(old, new, 1)
+              open(p, "w", encoding="utf-8").write(s)
+              print("ChatActivity: zip handling patched")
+
+          s = open(p, encoding="utf-8").read()
+          if "CcProject.json = msgs" in s:
+              print("ChatActivity: project memory present")
+          else:
+              def soft(old, new, label):
+                  global s
+                  if s.count(old) == 1:
+                      s = s.replace(old, new, 1)
+                      print("ok:", label)
+                  else:
+                      print("SKIP (anchor count=%d): %s" % (s.count(old), label))
+              soft('if (CcAtt.pending.isNotEmpty()) body.put("attachments", ccAttJson(CcAtt.pending))',
+                   'if (CcAtt.pending.isNotEmpty()) body.put("attachments", ccAttJson(CcAtt.pending))\n'
+                   '                  if (CcProject.json.isNotEmpty()) {\n'
+                   '                      try { body.put("project", JSONArray(CcProject.json)) } catch (e: Exception) { }\n'
+                   '                  }',
+                   "send project with request")
+              soft('attachments.clear()',
+                   'attachments.clear()\n'
+                   '                  val lastReset = msgs.indexOfLast { it.meta == "مشروع جديد" }\n'
+                   '                  CcProject.json = msgs.filterIndexed { i, m -> i > lastReset && m.pkg.isNotEmpty() }.lastOrNull()?.pkg.orEmpty()',
+                   "remember the current project")
+              open(p, "w", encoding="utf-8").write(s)
+
+          p = base + "PackageExport.kt"
+          s = open(p, encoding="utf-8").read()
+          old = 'internal fun ccPkgOf(j: JSONObject): String = j.optJSONArray("files")?.toString() ?: ""'
+          if old in s:
+              s = s.replace(old, 'internal fun ccPkgOf(j: JSONObject): String = j.optJSONArray("files")?.let { if (it.length() > 0) it.toString() else "" } ?: ""', 1)
+              open(p, "w", encoding="utf-8").write(s)
+              print("PackageExport: empty project guard added")
+          else:
+              print("PackageExport: ccPkgOf line not found (skipped)")
+          EOF_PY
+          grep -n "ccAttZip" app/src/main/java/com/chad/app/Attach.kt | head -n 5
+          grep -n 'a.kind == "project"\|CcProject.json = msgs' app/src/main/java/com/chad/app/ChatActivity.kt | head -n 5
+
+      - name: Commit
+        run: |
+          git config user.name "chad-bot"
+          git config user.email "bot@users.noreply.github.com"
+          git add worker app
+          git commit -m "ZIP projects, tools engine, bulk publish" || echo "nothing to commit"
+          git pull --rebase --autostash origin main
+          git push origin HEAD:main
+
+      - name: Deploy
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+
+      - name: Smoke test (tools)
+        env:
+          APP_TOKEN: ${{ secrets.APP_TOKEN }}
+        run: |
+          U=https://chad-brain.issamfhd6.workers.dev
+          sleep 15
+          python3 - <<'EOF_PY'
+          import zlib, struct, base64
+          w = h = 64
+          raw = b"".join(b"\x00" + b"\xff\x00\x00" * w for _ in range(h))
+          def chunk(t, d):
+              c = struct.pack(">I", len(d)) + t + d
+              return c + struct.pack(">I", zlib.crc32(t + d) & 0xffffffff)
+          png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
+          open("/tmp/red.b64", "w").write(base64.b64encode(png).decode())
+          EOF_PY
+          echo "== image analyze"
+          jq -n --rawfile d /tmp/red.b64 '{task:"image_analyze", prompt:"ما لون هذه الصورة؟ أجب بكلمة.", imageBase64:$d, imageMime:"image/png"}' > /tmp/q1.json
+          curl -s -m 120 -X POST $U/api/chat -H "Content-Type: application/json" -H "X-CHAD-Key: $APP_TOKEN" --data-binary @/tmp/q1.json -o /tmp/r1.json || true
+          jq -r '"success=\(.success) provider=\(.provider)"' /tmp/r1.json || head -c 300 /tmp/r1.json
+          jq -r '(.content // .error // "")[0:150]' /tmp/r1.json || true
+          echo "== video analyze (frame)"
+          jq -n --rawfile d /tmp/red.b64 '{task:"video_analyze", prompt:"ماذا ترى؟", imageBase64:$d, imageMime:"image/png", videoMeta:"duration 5s"}' > /tmp/q2.json
+          curl -s -m 120 -X POST $U/api/chat -H "Content-Type: application/json" -H "X-CHAD-Key: $APP_TOKEN" --data-binary @/tmp/q2.json -o /tmp/r2.json || true
+          jq -r '"success=\(.success) provider=\(.provider)"' /tmp/r2.json || head -c 300 /tmp/r2.json
+          jq -r '(.content // .error // "")[0:150]' /tmp/r2.json || true
+          echo "== image edit"
+          jq -n --rawfile d /tmp/red.b64 '{task:"image_edit", prompt:"اجعل اللون أزرق", imageBase64:$d, imageMime:"image/png"}' > /tmp/q3.json
+          curl -s -m 150 -X POST $U/api/chat -H "Content-Type: application/json" -H "X-CHAD-Key: $APP_TOKEN" --data-binary @/tmp/q3.json -o /tmp/r3.json || true
+          jq -r '"success=\(.success) provider=\(.provider) imageUrl=\((.imageUrl // "")[0:24])"' /tmp/r3.json || head -c 300 /tmp/r3.json
+          jq -r '(.editPrompt // .error // "")[0:200]' /tmp/r3.json || true
+          echo "== video generation"
+          curl -s -m 170 -X POST $U/api/chat -H "Content-Type: application/json" -H "X-CHAD-Key: $APP_TOKEN" \
+            -d '{"task":"video","prompt":"قطة بيضاء تقفز من كرسي أزرق إلى حافة نافذة"}' -o /tmp/r4.json || true
+          jq -r '"success=\(.success) provider=\(.provider) frames=\((.frames // []) | length) fps=\(.fps) secondsPerFrame=\(.secondsPerFrame) bytes=\(tostring | length)"' /tmp/r4.json || head -c 300 /tmp/r4.json
+          jq -r '(.content // .error // "")[0:400]' /tmp/r4.json || true
+          echo "== speech to text (using the TTS output as input)"
+          curl -s -m 150 -X POST $U/api/chat -H "Content-Type: application/json" -H "X-CHAD-Key: $APP_TOKEN" \
+            -d '{"task":"audio_tts","prompt":"مرحبا بك في تطبيق تشاد"}' -o /tmp/t.json || true
+          jq -r '.audioBase64 // ""' /tmp/t.json | tr -d '\n' > /tmp/a.b64
+          jq -n --rawfile d /tmp/a.b64 '{task:"audio_stt", audioBase64:$d, audioFormat:"wav"}' > /tmp/q5.json
+          curl -s -m 150 -X POST $U/api/chat -H "Content-Type: application/json" -H "X-CHAD-Key: $APP_TOKEN" --data-binary @/tmp/q5.json -o /tmp/r5.json || true
+          jq -r '"success=\(.success) provider=\(.provider)"' /tmp/r5.json || head -c 300 /tmp/r5.json
+          jq -r '(.content // .error // "")[0:200]' /tmp/r5.json || true
+
+      - name: Smoke test (uploaded project)
+        env:
+          APP_TOKEN: ${{ secrets.APP_TOKEN }}
+        run: |
+          U=https://chad-brain.issamfhd6.workers.dev
+          python3 - <<'EOF_PY'
+          import json
+          proj = [
+              {"path": "settings.gradle", "content": "rootProject.name = 'Demo'\ninclude ':app'\n"},
+              {"path": "build.gradle", "content": "// root build file\n"},
+              {"path": "app/build.gradle", "content": "plugins {\n    id 'com.android.application'\n    id 'org.jetbrains.kotlin.android'\n}\nandroid {\n    namespace 'com.demo'\n    compileSdk 34\n}\ndependencies {\n    implementation 'androidx.appcompat:appcompat:1.6.1'\n}\n"},
+              {"path": "app/src/main/AndroidManifest.xml", "content": "<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\">\n    <application android:label=\"Demo\">\n        <activity android:name=\".MainActivity\" android:exported=\"true\"/>\n    </application>\n</manifest>\n"},
+              {"path": "app/src/main/res/layout/activity_main.xml", "content": "<LinearLayout xmlns:android=\"http://schemas.android.com/apk/res/android\" android:layout_width=\"match_parent\" android:layout_height=\"match_parent\" android:orientation=\"vertical\">\n    <TextView android:id=\"@+id/title\" android:layout_width=\"wrap_content\" android:layout_height=\"wrap_content\" android:text=\"Hello\"/>\n</LinearLayout>\n"},
+              {"path": "app/src/main/java/com/demo/MainActivity.kt", "content": "package com.demo\n\nimport android.os.Bundle\nimport androidx.appcompat.app.AppCompatActivity\n\nclass MainActivity : AppCompatActivity() {\n    override fun onCreate(savedInstanceState: Bundle?) {\n        super.onCreate(savedInstanceState)\n        setContentView(R.layout.activity_main)\n    }\n}\n"}
+          ]
+          json.dump({"agent": "auto", "prompt": "أضف زراً جديداً في الشاشة الرئيسية يعرض رسالة Toast عند الضغط", "project": proj}, open("/tmp/cp.json", "w"), ensure_ascii=False)
+          EOF_PY
+          curl -s -m 175 -X POST $U/api/agent -H "Content-Type: application/json" -H "X-CHAD-Key: $APP_TOKEN" --data-binary @/tmp/cp.json -o /tmp/cp.out || true
+          jq -r '"agent=\(.agent) success=\(.success) provider=\(.provider) files=\((.files // []) | length)"' /tmp/cp.out || head -c 400 /tmp/cp.out
+          echo "gradle untouched (still has appcompat): $(jq -r '[.files[]? | select(.path=="app/build.gradle") | .content | contains("appcompat")] | first // false' /tmp/cp.out)"
+          echo "layout kept: $(jq -r '[.files[]? | select(.path=="app/src/main/res/layout/activity_main.xml")] | length' /tmp/cp.out)"
+          echo "MainActivity mentions Toast: $(jq -r '[.files[]? | select(.path | endswith("MainActivity.kt")) | .content | contains("Toast")] | first // false' /tmp/cp.out)"
+          echo "workflow added: $(jq -r '[.files[]?.path | select(startswith(".github/workflows"))] | length' /tmp/cp.out)"
+          jq -r '(.content // .error // "")[0:700]' /tmp/cp.out || true
+
+      - name: Stability
+        env:
+          APP_TOKEN: ${{ secrets.APP_TOKEN }}
+        run: |
+          U=https://chad-brain.issamfhd6.workers.dev
+          A=$(curl -s -o /dev/null -w "%{http_code}" -H "X-CHAD-Key: $APP_TOKEN" $U/api/agent)
+          K=$(curl -s -o /dev/null -w "%{http_code}" $U/api/keystore)
+          echo "/api/agent = $A (expect 200), /api/keystore = $K (expect 403)"
+
+      - name: Trigger APK build (signing starts automatically after it)
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run android-build.yml --ref main
+
+      - name: Inspect video frames contract (info only)
+        continue-on-error: true
+        run: |
+          echo "== worker/video.js (first 40 lines)"
+          sed -n '1,40p' worker/video.js | cut -c1-170
+          echo "== how the app reads frames"
+          grep -n "frames\|secondsPerFrame\|fps" app/src/main/java/com/chad/app/Helpers.kt app/src/main/java/com/chad/app/MainActivity.kt | cut -c1-190 | head -n 20
+
+ 
