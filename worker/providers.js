@@ -69,8 +69,8 @@ export function candidates(env) {
   const ext = [];
   const cfl = [];
   if (has(env.GEMINI_API_KEY)) {
-    uniq([env.GEMINI_MODEL || "gemini-2.5-flash", "gemini-2.5-flash-lite"]).forEach(function (m) {
-      ext.push({ id: "gemini:" + m, run: function (x, mt) { return oai(GEM_URL, env.GEMINI_API_KEY, m, x, null, mt); } });
+    uniq([env.GEMINI_MODEL || "gemini-2.5-flash", env.GEMINI_MODEL2 || "gemini-2.5-flash", "gemini-2.5-flash-lite"]).forEach(function (m) {
+      ext.push({ id: "gemini:" + m, run: function (x, mt) { return oai(GEM_URL, env.GEMINI_API_KEY, m, x, null, Math.max(mt || 0, 8000)); } });
     });
   }
   if (has(env.OPENROUTER_API_KEY)) {
@@ -124,7 +124,7 @@ export async function chatFailover(env, messages, opts) {
         const content = await c.run(messages, maxTokens);
         DEAD.delete(c.id);
         const uniqN = notices.filter(function (x, i) { return notices.indexOf(x) === i; });
-        return { provider: c.id, content: content, notice: uniqN.join(" | ") };
+        return { provider: c.id, content: content, notice: uniqN.join(" | "), tried: tried.slice() };
       } catch (e) {
         const k = classify(e.status, e.message);
         DEAD.set(c.id, { until: Date.now() + k.ms, kind: k.kind, ar: k.ar });

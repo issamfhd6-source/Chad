@@ -73,7 +73,7 @@ async function viaPollinations(messages) {
 
 async function callLLM(env, messages) {
   const r = await chatFailover(env, messages);
-  return { provider: r.provider, content: r.content, notice: r.notice };
+  return { provider: r.provider, content: r.content, notice: r.notice, tried: r.tried };
 }
 
 export async function handleAgent(body, env) {
@@ -92,9 +92,9 @@ export async function handleAgent(body, env) {
     const out = await callLLM(env, messages);
     if (agent === "PACKAGER_AGENT") {
   const pk = await buildQualityPackage(env, out.content, body.name, prompt, body.project);
-  return { success: true, task: "agent", agent, provider: out.provider, notice: out.notice || "", content: pk.summary, files: pk.files, name: pk.name };
+  return { success: true, task: "agent", agent, provider: out.provider, notice: out.notice || "", tried: out.tried || [], content: pk.summary, files: pk.files, name: pk.name };
 }
-return { success: true, task: "agent", agent, provider: out.provider, notice: out.notice || "", content: out.content };
+return { success: true, task: "agent", agent, provider: out.provider, notice: out.notice || "", tried: out.tried || [], content: out.content };
   } catch (e) {
     return { success: false, task: "agent", agent, error: e.message };
   }
