@@ -1,0 +1,439 @@
+name: Fix Image and Speech Tools (setup-android-26)
+on: workflow_dispatch
+permissions:
+  contents: write
+  actions: write
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Write worker/mediagen.js
+        run: |
+          cat > worker/mediagen.js <<'EOF_M'
+          const GEM = "https://generativelanguage.googleapis.com/v1beta/models/";
+          const CF_IMG = [
+            "@cf/black-forest-labs/flux-1-schnell",
+            "@cf/bytedance/stable-diffusion-xl-lightning",
+            "@cf/stabilityai/stable-diffusion-xl-base-1.0"
+          ];
+          const VOICES = ["Zephyr", "Puck", "Charon", "Kore", "Fenrir", "Leda", "Orus", "Aoede", "Callirrhoe", "Autonoe", "Enceladus", "Iapetus", "Umbriel", "Algieba", "Despina", "Erinome", "Algenib", "Rasalgethi", "Laomedeia", "Achernar", "Alnilam", "Schedar", "Gacrux", "Pulcherrima", "Achird", "Zubenelgenubi", "Vindemiatrix", "Sadachbia", "Sadaltager", "Sulafat"];
+
+          function hasKey(v) {
+            return !!v && v !== "none";
+          }
+
+          function bytesToB64(bytes) {
+            let s = "";
+            for (let i = 0; i < bytes.length; i += 8192) {
+              s += String.fromCharCode.apply(null, bytes.subarray(i, i + 8192));
+            }
+            return btoa(s);
+          }
+
+          function b64ToBytes(b64) {
+            const bin = atob(b64);
+            const out = new Uint8Array(bin.length);
+            for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+            return out;
+          }
+
+          async function toBytes(r) {
+            if (r instanceof Uint8Array) return r;
+            if (r instanceof ArrayBuffer) return new Uint8Array(r);
+            if (r && typeof r.getReader === "function") return new Uint8Array(await new Response(r).arrayBuffer());
+            return null;
+          }
+
+          function wavFromPcm(pcm, rate) {
+            const h = new DataView(new ArrayBuffer(44));
+            const w = function (o, s) {
+              for (let i = 0; i < s.length; i++) h.setUint8(o + i, s.charCodeAt(i));
+            };
+            w(0, "RIFF");
+            h.setUint32(4, 36 + pcm.length, true);
+            w(8, "WAVE");
+            w(12, "fmt ");
+            h.setUint32(16, 16, true);
+            h.setUint16(20, 1, true);
+            h.setUint16(22, 1, true);
+            h.setUint32(24, rate, true);
+            h.setUint32(28, rate * 2, true);
+            h.setUint16(32, 2, true);
+            h.setUint16(34, 16, true);
+            w(36, "data");
+            h.setUint32(40, pcm.length, true);
+            const out = new Uint8Array(44 + pcm.length);
+            out.set(new Uint8Array(h.buffer), 0);
+            out.set(pcm, 44);
+            return out;
+          }
+
+          function short(e) {
+            return String(e && e.message ? e.message : e).slice(0, 90);
+          }
+
+          async function cfImage(env, prompt, errs) {
+            if (!env.AI) {
+              errs.push("cf: no AI binding");
+              return null;
+            }
+            const models = env.CF_IMAGE_MODELS
+              ? String(env.CF_IMAGE_MODELS).split(",").map(function (x) { return x.trim(); }).filter(Boolean)
+              : CF_IMG;
+            for (const m of models) {
+              try {
+                const input = { prompt: String(prompt).slice(0, 1800) };
+                if (m.indexOf("flux") >= 0) input.steps = 4;
+                const r = await env.AI.run(m, input);
+                let b64 = "";
+                if (r && typeof r.image === "string" && r.image.length > 1000) {
+                  b64 = r.image;
+                } else {
+                  const bytes = await toBytes(r);
+                  if (bytes && bytes.length > 1000) b64 = bytesToB64(bytes);
+                }
+                if (!b64) throw new Error("empty result");
+                const head = atob(b64.slice(0, 12));
+                const mime = head.charCodeAt(0) === 0x89 ? "image/png" : "image/jpeg";
+                return { provider: "cf:" + m.split("/").pop(), mime: mime, b64: b64 };
+              } catch (e) {
+                errs.push(m.split("/").pop() + ": " + short(e));
+              }
+            }
+            return null;
+          }
+
+          function findInline(j, kind) {
+            const parts = (j && j.candidates && j.candidates[0] && j.candidates[0].content && j.candidates[0].content.parts) || [];
+            for (let i = 0; i < parts.length; i++) {
+              const d = parts[i].inlineData || parts[i].inline_data;
+              if (d && d.data) {
+                const mt = String(d.mimeType || d.mime_type || "");
+                if (!kind || mt.indexOf(kind) === 0) return { data: d.data, mime: mt };
+              }
+            }
+            return null;
+          }
+
+          async function geminiImage(env, prompt, errs) {
+            if (!hasKey(env.GEMINI_API_KEY) || !env.GEMINI_IMAGE_MODEL) return null;
+            const m = env.GEMINI_IMAGE_MODEL;
+            try {
+              const r = await fetch(GEM + m + ":generateContent", {
+                method: "POST",
+                headers: { "Content-Type": "application/json", "x-goog-api-key": env.GEMINI_API_KEY },
+                body: JSON.stringify({
+                  contents: [{ parts: [{ text: String(prompt).slice(0, 1500) }] }],
+                  generationConfig: { responseModalities: ["TEXT", "IMAGE"] }
+                })
+              });
+              if (!r.ok) throw new Error("HTTP " + r.status);
+              const f = findInline(await r.json(), "image");
+              if (!f) throw new Error("no image in reply");
+              return { provider: "gemini:" + m, mime: f.mime || "image/png", b64: f.data };
+            } catch (e) {
+              errs.push("gemini-image " + m + ": " + short(e));
+              return null;
+            }
+          }
+
+          async function geminiTts(env, text, voice, errs) {
+            if (!hasKey(env.GEMINI_API_KEY)) {
+              errs.push("gemini-tts: no GEMINI_API_KEY");
+              return null;
+            }
+            const models = [];
+            [env.GEMINI_TTS_MODEL, "gemini-2.5-flash-preview-tts", "gemini-2.5-flash-tts"].forEach(function (m) {
+              if (m && models.indexOf(m) < 0) models.push(m);
+            });
+            const v = VOICES.filter(function (x) { return x.toLowerCase() === String(voice || "").toLowerCase(); })[0] || "Kore";
+            for (const m of models) {
+              try {
+                const r = await fetch(GEM + m + ":generateContent", {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json", "x-goog-api-key": env.GEMINI_API_KEY },
+                  body: JSON.stringify({
+                    contents: [{ parts: [{ text: "Read aloud naturally: " + text }] }],
+                    generationConfig: {
+                      responseModalities: ["AUDIO"],
+                      speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: v } } }
+                    }
+                  })
+                });
+                if (!r.ok) {
+                  let detail = "";
+                  try { detail = String((await r.json()).error.message || "").slice(0, 60); } catch (x) {}
+                  throw new Error("HTTP " + r.status + " " + detail);
+                }
+                const f = findInline(await r.json(), "audio");
+                if (!f) throw new Error("no audio in reply");
+                if (/wav|mpeg|mp3|ogg/i.test(f.mime)) {
+                  return { provider: "gemini-tts:" + m, mime: f.mime, b64: f.data };
+                }
+                const rate = parseInt((/rate=(\d+)/.exec(f.mime) || [])[1], 10) || 24000;
+                const wav = wavFromPcm(b64ToBytes(f.data), rate);
+                return { provider: "gemini-tts:" + m, mime: "audio/wav", b64: bytesToB64(wav) };
+              } catch (e) {
+                errs.push("tts " + m + ": " + short(e));
+              }
+            }
+            return null;
+          }
+
+          async function runMedia(env, task, prompt, body, errs) {
+            if (task === "image") {
+              let r = await cfImage(env, prompt, errs);
+              if (!r) r = await geminiImage(env, prompt, errs);
+              return r;
+            }
+            if (task === "audio_tts") {
+              return await geminiTts(env, String(prompt).slice(0, 900), body && body.voice, errs);
+            }
+            return null;
+          }
+
+          export async function tryMedia(env, task, prompt, body) {
+            const errs = [];
+            const r = await runMedia(env, task, prompt, body, errs);
+            if (!r) return null;
+            if (task === "image") {
+              return { success: true, provider: r.provider, task: "image", imageUrl: "data:" + r.mime + ";base64," + r.b64, content: "تم توليد الصورة." };
+            }
+            return { success: true, provider: r.provider, task: "audio_tts", audioBase64: r.b64, audioMime: r.mime, content: "تم توليد الصوت." };
+          }
+
+          export async function diagMedia(env, body) {
+            const task = String((body && body.task) || "audio_tts");
+            const errs = [];
+            const r = await runMedia(env, task, String((body && body.prompt) || "test"), body, errs);
+            return { success: !!r, provider: r ? r.provider : null, size: r ? (r.b64 || "").length : 0, errors: errs };
+          }
+          EOF_M
+          cp worker/mediagen.js /tmp/mediagen.mjs
+          node --check /tmp/mediagen.mjs && echo "syntax ok"
+
+      - name: Patch entry.js and Helpers.kt
+        run: |
+          python3 - <<'EOF_PY'
+          p = "worker/entry.js"
+          s = open(p, encoding="utf-8").read()
+          if "tryMedia" in s:
+              print("entry: already patched")
+          else:
+              a = 'import base from "./index.js";'
+              assert a in s, "import anchor not found in entry.js"
+              s = s.replace(a, a + '\nimport { tryMedia, diagMedia } from "./mediagen.js";', 1)
+              b = "const hh = new Headers(req.headers);"
+              assert s.count(b) == 1, "chat forward anchor not found in entry.js"
+              block = ('if (body && (task === "image" || task === "audio_tts")) {\n'
+                       '  const mp = task === "image" ? (used || String(body.prompt || "")) : String(body.prompt || "");\n'
+                       '  const mg = await tryMedia(env, task, mp, body);\n'
+                       '  if (mg) {\n'
+                       '    if (used) {\n'
+                       '      mg.usedPrompt = used;\n'
+                       '      mg.originalPrompt = body.prompt;\n'
+                       '      mg.content = (mg.content || "") + "\\n\\n🎯 الوصف المُستخدم: " + used;\n'
+                       '    }\n'
+                       '    return J(mg, 200);\n'
+                       '  }\n'
+                       '}\n')
+              s = s.replace(b, block + b, 1)
+              c = 'if (u.pathname === "/api/providers") {'
+              assert c in s, "route anchor not found in entry.js"
+              route = ('if (u.pathname === "/api/mediadiag" && req.method === "POST") {\n'
+                       '  let db = {};\n'
+                       '  try { db = await req.json(); } catch (e) {}\n'
+                       '  return J(await diagMedia(env, db), 200);\n'
+                       '}\n')
+              s = s.replace(c, route + c, 1)
+              open(p, "w", encoding="utf-8").write(s)
+              print("entry: patched")
+
+          p = "app/src/main/java/com/chad/app/Helpers.kt"
+          s = open(p, encoding="utf-8").read()
+          if 'startsWith("data:")' in s:
+              print("helpers: already patched")
+          else:
+              a = "fun downloadBitmap(urlStr: String): Bitmap? {"
+              assert s.count(a) == 1, "downloadBitmap not found exactly once in Helpers.kt"
+              ins = (a + "\n"
+                     '    if (urlStr.startsWith("data:")) {\n'
+                     "        return try {\n"
+                     '            val raw = android.util.Base64.decode(urlStr.substringAfter("base64,"), android.util.Base64.DEFAULT)\n'
+                     "            android.graphics.BitmapFactory.decodeByteArray(raw, 0, raw.size)\n"
+                     "        } catch (e: Exception) {\n"
+                     "            null\n"
+                     "        }\n"
+                     "    }")
+              s = s.replace(a, ins, 1)
+              open(p, "w", encoding="utf-8").write(s)
+              print("helpers: patched")
+          EOF_PY
+          cp worker/entry.js /tmp/entry.mjs
+          node --check /tmp/entry.mjs && echo "syntax ok: entry.js"
+          grep -n "tryMedia\|diagMedia" worker/entry.js | head -n 8
+
+      - name: Offline tests (before deploying)
+        run: |
+          rm -rf /tmp/wt && mkdir -p /tmp/wt
+          cp worker/mediagen.js /tmp/wt/
+          echo '{"type":"module"}' > /tmp/wt/package.json
+          cat > /tmp/wt/t.mjs <<'EOF_T'
+          import { tryMedia } from "./mediagen.js";
+
+          function enc(bytes) {
+            let s = "";
+            for (let i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]);
+            return btoa(s);
+          }
+          function fail(m) {
+            console.error("FAIL: " + m);
+            process.exit(1);
+          }
+
+          const jpg = new Uint8Array(3000);
+          jpg[0] = 0xFF;
+          jpg[1] = 0xD8;
+          const r1 = await tryMedia({ AI: { run: async function () { return { image: enc(jpg) }; } } }, "image", "a cat", {});
+          if (!r1 || !r1.success || r1.imageUrl.indexOf("data:image/jpeg;base64,") !== 0) fail("flux json");
+
+          let n = 0;
+          const png = new Uint8Array(3000);
+          png[0] = 0x89;
+          png[1] = 0x50;
+          const r2 = await tryMedia({ AI: { run: async function () { n++; if (n === 1) throw new Error("deprecated"); return png; } } }, "image", "a cat", {});
+          if (!r2 || r2.imageUrl.indexOf("data:image/png;base64,") !== 0) fail("fallback to the second model");
+
+          const pcm = new Uint8Array(48000);
+          globalThis.fetch = async function () {
+            return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ inlineData: { mimeType: "audio/L16;codec=pcm;rate=24000", data: enc(pcm) } }] } }] }), { status: 200 });
+          };
+          const r3 = await tryMedia({ GEMINI_API_KEY: "k" }, "audio_tts", "مرحبا", { voice: "nope" });
+          if (!r3 || r3.audioMime !== "audio/wav") fail("tts mime");
+          const bin = atob(r3.audioBase64);
+          if (bin.slice(0, 4) !== "RIFF" || bin.slice(8, 12) !== "WAVE" || bin.length !== 44 + 48000) fail("wav layout, length=" + bin.length);
+
+          const r4 = await tryMedia({}, "audio_tts", "x", {});
+          if (r4 !== null) fail("no key must return null");
+          console.log("TEST OK");
+          EOF_T
+          node /tmp/wt/t.mjs
+
+      - name: Probe Gemini speech and image models with your key
+        id: probe
+        env:
+          GEM: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          TTS=""
+          IMG=""
+          if [ -z "$GEM" ]; then
+            echo "GEMINI_API_KEY غير موجود بـ GitHub Secrets"
+          else
+            LIST=$(curl -s -m 30 -H "x-goog-api-key: $GEM" "https://generativelanguage.googleapis.com/v1beta/models?pageSize=200" || true)
+            echo "$LIST" | jq -r '.models[]? | select((.supportedGenerationMethods // []) | index("generateContent")) | .name | sub("^models/";"")' > /tmp/all.txt 2>/dev/null || true
+            echo "models listed: $(wc -l < /tmp/all.txt)"
+            grep -iE 'tts' /tmp/all.txt > /tmp/tts.txt || true
+            grep -iE 'image' /tmp/all.txt | grep -viE 'imagen' > /tmp/img.txt || true
+            for K in gemini-2.5-flash-preview-tts gemini-2.5-flash-tts; do
+              grep -qx "$K" /tmp/tts.txt || echo "$K" >> /tmp/tts.txt
+            done
+            for K in gemini-2.5-flash-image gemini-3.1-flash-image-preview; do
+              grep -qx "$K" /tmp/img.txt || echo "$K" >> /tmp/img.txt
+            done
+            echo "tts candidates:"; cat /tmp/tts.txt
+            echo "image candidates:"; cat /tmp/img.txt
+
+            N=0
+            while read -r M; do
+              [ -z "$M" ] && continue
+              N=$((N+1)); [ "$N" -gt 4 ] && break
+              CODE=$(curl -s -m 90 -o /tmp/t.json -w "%{http_code}" -H "Content-Type: application/json" -H "x-goog-api-key: $GEM" \
+                -d '{"contents":[{"parts":[{"text":"Read aloud naturally: Hello, this is a test."}]}],"generationConfig":{"responseModalities":["AUDIO"],"speechConfig":{"voiceConfig":{"prebuiltVoiceConfig":{"voiceName":"Kore"}}}}}' \
+                "https://generativelanguage.googleapis.com/v1beta/models/$M:generateContent" || true)
+              LEN=$(jq -r '[.candidates[0].content.parts[]? | select(.inlineData.data) | .inlineData.data | length] | max // 0' /tmp/t.json 2>/dev/null || echo 0)
+              MSG=$(jq -r '.error.message // empty' /tmp/t.json 2>/dev/null | head -c 100 || true)
+              echo "tts $M -> $CODE audioLen=$LEN $MSG"
+              if [ "$CODE" = "200" ] && [ "${LEN:-0}" -gt 1000 ]; then TTS="$M"; break; fi
+              sleep 6
+            done < /tmp/tts.txt
+
+            N=0
+            while read -r M; do
+              [ -z "$M" ] && continue
+              N=$((N+1)); [ "$N" -gt 4 ] && break
+              CODE=$(curl -s -m 120 -o /tmp/i.json -w "%{http_code}" -H "Content-Type: application/json" -H "x-goog-api-key: $GEM" \
+                -d '{"contents":[{"parts":[{"text":"A simple red circle on a white background"}]}],"generationConfig":{"responseModalities":["TEXT","IMAGE"]}}' \
+                "https://generativelanguage.googleapis.com/v1beta/models/$M:generateContent" || true)
+              LEN=$(jq -r '[.candidates[0].content.parts[]? | select(.inlineData.data) | .inlineData.data | length] | max // 0' /tmp/i.json 2>/dev/null || echo 0)
+              MSG=$(jq -r '.error.message // empty' /tmp/i.json 2>/dev/null | head -c 100 || true)
+              echo "image $M -> $CODE imageLen=$LEN $MSG"
+              if [ "$CODE" = "200" ] && [ "${LEN:-0}" -gt 1000 ]; then IMG="$M"; break; fi
+              sleep 6
+            done < /tmp/img.txt
+          fi
+          echo "== selected: tts=[$TTS] image=[$IMG]"
+          echo "tts=$TTS" >> "$GITHUB_OUTPUT"
+          echo "img=$IMG" >> "$GITHUB_OUTPUT"
+
+      - name: Commit
+        run: |
+          git config user.name "chad-bot"
+          git config user.email "bot@users.noreply.github.com"
+          git add worker app
+          git commit -m "Image via Workers AI, speech via Gemini TTS" || echo "nothing to commit"
+          git pull --rebase --autostash origin main
+          git push origin HEAD:main
+
+      - name: Deploy
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+
+      - name: Store chosen media models
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          TTS: ${{ steps.probe.outputs.tts }}
+          IMG: ${{ steps.probe.outputs.img }}
+        run: |
+          if [ -n "$TTS" ]; then printf '%s' "$TTS" | npx --yes wrangler secret put GEMINI_TTS_MODEL; else echo "no working Gemini TTS model on your key"; fi
+          if [ -n "$IMG" ]; then printf '%s' "$IMG" | npx --yes wrangler secret put GEMINI_IMAGE_MODEL; else echo "no working Gemini image model on your key (Flux handles images)"; fi
+
+      - name: Trigger APK build (signing starts automatically after it)
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run android-build.yml --ref main
+
+      - name: Smoke test
+        env:
+          APP_TOKEN: ${{ secrets.APP_TOKEN }}
+        run: |
+          U=https://chad-brain.issamfhd6.workers.dev
+          sleep 15
+          echo "== image (via /api/chat, as the app calls it)"
+          curl -s -m 150 -X POST $U/api/chat -H "Content-Type: application/json" -H "X-CHAD-Key: $APP_TOKEN" \
+            -d '{"task":"image","prompt":"قطة بيضاء تجلس على كرسي أزرق"}' -o /tmp/i.json || true
+          jq -r '"success=\(.success) provider=\(.provider)"' /tmp/i.json || head -c 300 /tmp/i.json
+          jq -r '"imageUrl starts with: \((.imageUrl // "")[0:34]) length=\((.imageUrl // "") | length)"' /tmp/i.json || true
+          jq -r '(.error // "")[0:200]' /tmp/i.json || true
+          jq -r '.imageUrl // "" | sub("^data:[^,]*,";"")' /tmp/i.json | base64 -d > /tmp/i.bin 2>/dev/null || true
+          file /tmp/i.bin || true
+          echo "== speech diagnosis (why Gemini TTS works or not)"
+          curl -s -m 150 -X POST $U/api/mediadiag -H "Content-Type: application/json" -H "X-CHAD-Key: $APP_TOKEN" \
+            -d '{"task":"audio_tts","prompt":"مرحبا بك في تطبيق تشاد"}' | jq -c '.' || true
+          echo "== speech (via /api/chat)"
+          curl -s -m 150 -X POST $U/api/chat -H "Content-Type: application/json" -H "X-CHAD-Key: $APP_TOKEN" \
+            -d '{"task":"audio_tts","prompt":"مرحبا بك في تطبيق تشاد"}' -o /tmp/t.json || true
+          jq -r '"success=\(.success) provider=\(.provider) mime=\(.audioMime) base64Length=\((.audioBase64 // "") | length)"' /tmp/t.json || head -c 300 /tmp/t.json
+          jq -r '(.error // "")[0:200]' /tmp/t.json || true
+          jq -r '.audioBase64 // "" ' /tmp/t.json | base64 -d > /tmp/t.bin 2>/dev/null || true
+          file /tmp/t.bin || true
+          echo "== stability"
+          sleep 20
+          A=$(curl -s -o /dev/null -w "%{http_code}" -H "X-CHAD-Key: $APP_TOKEN" $U/api/agent)
+          K=$(curl -s -o /dev/null -w "%{http_code}" $U/api/keystore)
+          echo "/api/agent = $A (expect 200), /api/keystore = $K (expect 403)"
