@@ -1,4 +1,5 @@
 import base from "./index.js";
+import { tryMedia, diagMedia } from "./mediagen.js";
 import { handleMaint } from "./maint.js";
 import { handleKeystore } from "./keystore.js";
 import { handleApk } from "./apk.js";
@@ -100,6 +101,11 @@ if (u.pathname === "/api/maint" && req.method === "POST") {
   const mr = await handleMaint(mb, env);
   return J(mr, 200);
 }
+if (u.pathname === "/api/mediadiag" && req.method === "POST") {
+  let db = {};
+  try { db = await req.json(); } catch (e) {}
+  return J(await diagMedia(env, db), 200);
+}
 if (u.pathname === "/api/providers") {
       return J({ success: true, providers: providerStatus(env) });
     }
@@ -134,7 +140,19 @@ if (u.pathname === "/api/providers") {
         }
       }
 
-      const hh = new Headers(req.headers);
+      if (body && (task === "image" || task === "audio_tts")) {
+  const mp = task === "image" ? (used || String(body.prompt || "")) : String(body.prompt || "");
+  const mg = await tryMedia(env, task, mp, body);
+  if (mg) {
+    if (used) {
+      mg.usedPrompt = used;
+      mg.originalPrompt = body.prompt;
+      mg.content = (mg.content || "") + "\n\n🎯 الوصف المُستخدم: " + used;
+    }
+    return J(mg, 200);
+  }
+}
+const hh = new Headers(req.headers);
       hh.delete("content-length");
       const res = await base.fetch(new Request(req.url, { method: "POST", headers: hh, body: forward }), env, ctx);
       if (!used) return res;

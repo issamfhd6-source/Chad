@@ -134,6 +134,14 @@ fun audioFormatFrom(fileName: String): String {
 }
 
 fun downloadBitmap(urlStr: String): Bitmap? {
+    if (urlStr.startsWith("data:")) {
+        return try {
+            val raw = android.util.Base64.decode(urlStr.substringAfter("base64,"), android.util.Base64.DEFAULT)
+            android.graphics.BitmapFactory.decodeByteArray(raw, 0, raw.size)
+        } catch (e: Exception) {
+            null
+        }
+    }
     var conn: HttpURLConnection? = null
     return try {
         val url = URL(urlStr)
