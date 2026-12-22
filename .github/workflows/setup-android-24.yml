@@ -1,0 +1,658 @@
+name: Attachments + Maintenance Screen (setup-android-24)
+on: workflow_dispatch
+permissions:
+  contents: write
+  actions: write
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Write worker/attach.js
+        run: |
+          cat > worker/attach.js <<'EOF_A'
+          const MAX_IMAGES = 3;
+
+          export function buildUserContent(text, attachments) {
+            const list = Array.isArray(attachments) ? attachments.slice(0, 6) : [];
+            if (!list.length) return text;
+            let t = String(text);
+            const images = [];
+            const names = [];
+            let budget = 30000;
+            list.forEach(function (a) {
+              if (!a || typeof a !== "object") return;
+              const name = String(a.name || "file").replace(/[\r\n]/g, " ").slice(0, 80);
+              const data = typeof a.data === "string" ? a.data : "";
+              if (a.kind === "image") {
+                const mime = /^image\/(jpeg|png|webp)$/.test(String(a.mime || "")) ? String(a.mime) : "image/jpeg";
+                if (data.length > 0 && data.length < 700000 && images.length < MAX_IMAGES) {
+                  images.push({ mime: mime, data: data });
+                  names.push(name);
+                }
+              } else if (a.kind === "text" && budget > 0) {
+                const c = data.slice(0, Math.min(budget, 14000));
+                budget -= c.length;
+                t += "\n\n=== ATTACHED FILE: " + name + " ===\n" + c + "\n=== END FILE ===";
+              }
+            });
+            if (!images.length) return t;
+            const parts = [{ type: "text", text: t + "\n\n[" + images.length + " attached image(s): " + names.join(", ") + "]" }];
+            images.forEach(function (i) {
+              parts.push({ type: "image_url", image_url: { url: "data:" + i.mime + ";base64," + i.data } });
+            });
+            return parts;
+          }
+          EOF_A
+          cp worker/attach.js /tmp/attach.mjs
+          node --check /tmp/attach.mjs && echo "syntax ok"
+
+      - name: Patch agents.js and providers.js
+        run: |
+          python3 - <<'EOF_PY'
+          import re
+          p = "worker/agents.js"
+          s = open(p, encoding="utf-8").read()
+          if "attach.js" in s:
+              print("agents: already patched")
+          else:
+              s = 'import { buildUserContent } from "./attach.js";\n' + s
+              s, n = re.subn(
+                  r'messages\.push\(\{ role: "user", content: ctxTxt[^\n]*\n',
+                  lambda m: 'messages.push({ role: "user", content: buildUserContent(ctxTxt ? ctxTxt + "\\n\\nREQUEST:\\n" + prompt : prompt, body.attachments) });\n',
+                  s, count=1)
+              assert n == 1, "user message line not found in agents.js (run setup-android-19 first)"
+              a = "const r = await chatFailover(env, messages);"
+              assert a in s, "callLLM anchor not found"
+              s = s.replace(a, "const r = await chatFailover(env, messages, { vision: messages.some(function (m) { return Array.isArray(m.content); }) });", 1)
+              open(p, "w", encoding="utf-8").write(s)
+              print("agents: patched")
+
+          p = "worker/providers.js"
+          s = open(p, encoding="utf-8").read()
+          if "function pick(" in s:
+              print("providers: already patched")
+          else:
+              a = "export async function chatFailover("
+              assert a in s, "chatFailover anchor not found"
+              pick = ('function pick(env, opts) {\n'
+                      '  const all = candidates(env);\n'
+                      '  if (!opts || !opts.vision) return all;\n'
+                      '  const v = all.filter(function (c) { return /^(gemini:|cf:llama-4|pollinations)/.test(c.id); });\n'
+                      '  return v.length ? v : all;\n'
+                      '}\n\n')
+              s = s.replace(a, pick + a, 1)
+              b = "for (const c of candidates(env)) {"
+              assert s.count(b) == 1, "loop anchor not unique"
+              s = s.replace(b, "for (const c of pick(env, opts)) {", 1)
+              open(p, "w", encoding="utf-8").write(s)
+              print("providers: patched")
+          EOF_PY
+          for f in worker/agents.js worker/providers.js; do
+            b=$(basename "$f" .js)
+            cp "$f" "/tmp/$b.mjs"
+            node --check "/tmp/$b.mjs" && echo "syntax ok: $f"
+          done
+
+      - name: Offline test of attachments logic
+        run: |
+          rm -rf /tmp/wt && mkdir -p /tmp/wt
+          cp worker/attach.js /tmp/wt/
+          echo '{"type":"module"}' > /tmp/wt/package.json
+          cat > /tmp/wt/t.mjs <<'EOF_T'
+          import { buildUserContent } from "./attach.js";
+          const none = buildUserContent("hello", undefined);
+          if (none !== "hello") { console.error("FAIL: no attachments should return text"); process.exit(1); }
+          const txt = buildUserContent("sum", [{ name: "a.txt", kind: "text", mime: "text/plain", data: "FILE BODY" }]);
+          if (typeof txt !== "string" || txt.indexOf("FILE BODY") < 0) { console.error("FAIL: text attach"); process.exit(1); }
+          const img = buildUserContent("look", [
+            { name: "p.jpg", kind: "image", mime: "image/jpeg", data: "AAAA" },
+            { name: "n.txt", kind: "text", data: "NOTE" }
+          ]);
+          if (!Array.isArray(img) || img.length !== 2 || img[1].type !== "image_url" || img[0].text.indexOf("NOTE") < 0) {
+            console.error("FAIL: image attach");
+            process.exit(1);
+          }
+          console.log("TEST OK");
+          EOF_T
+          node /tmp/wt/t.mjs
+
+      - name: Write Attach.kt
+        run: |
+          cat > app/src/main/java/com/chad/app/Attach.kt <<'EOF_K'
+          package com.chad.app
+
+          import android.content.Context
+          import android.graphics.Bitmap
+          import android.graphics.BitmapFactory
+          import android.graphics.Canvas
+          import android.graphics.Color
+          import android.graphics.Matrix
+          import android.graphics.pdf.PdfRenderer
+          import android.net.Uri
+          import android.os.Handler
+          import android.os.Looper
+          import android.provider.OpenableColumns
+          import android.util.Base64
+          import android.widget.Toast
+          import org.json.JSONArray
+          import org.json.JSONObject
+          import java.io.ByteArrayOutputStream
+          import java.util.zip.ZipInputStream
+
+          data class CcAttach(val name: String, val kind: String, val mime: String, val data: String)
+
+          object CcAtt {
+              @Volatile
+              var pending: List<CcAttach> = emptyList()
+          }
+
+          private val CC_TEXT_EXT = setOf(
+              "txt", "md", "json", "csv", "tsv", "kt", "kts", "java", "xml", "html", "htm", "js", "css", "py",
+              "log", "yml", "yaml", "gradle", "properties", "toml", "ini", "sql", "sh", "srt", "c", "cpp", "h",
+              "swift", "ts", "tsx", "jsx", "php", "rb", "go", "rs", "cfg", "conf"
+          )
+
+          internal fun ccAttJson(list: List<CcAttach>): JSONArray {
+              val a = JSONArray()
+              list.forEach {
+                  a.put(JSONObject().put("name", it.name).put("kind", it.kind).put("mime", it.mime).put("data", it.data))
+              }
+              return a
+          }
+
+          private fun ccAttName(ctx: Context, uri: Uri): String {
+              var n = ""
+              try {
+                  ctx.contentResolver.query(uri, null, null, null, null)?.use { c ->
+                      val i = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                      if (i >= 0 && c.moveToFirst()) n = c.getString(i).orEmpty()
+                  }
+              } catch (e: Exception) {
+              }
+              if (n.isEmpty()) n = uri.lastPathSegment?.substringAfterLast('/').orEmpty()
+              return if (n.isEmpty()) "file" else n
+          }
+
+          private fun ccAttToJpegB64(bmp0: Bitmap, maxSide: Int): String {
+              var bmp = bmp0
+              val m = maxOf(bmp.width, bmp.height)
+              if (m > maxSide) {
+                  val f = maxSide.toFloat() / m
+                  bmp = Bitmap.createScaledBitmap(
+                      bmp,
+                      maxOf(1, (bmp.width * f).toInt()),
+                      maxOf(1, (bmp.height * f).toInt()),
+                      true
+                  )
+              }
+              var q = 72
+              var out = ""
+              while (q >= 45) {
+                  val bos = ByteArrayOutputStream()
+                  bmp.compress(Bitmap.CompressFormat.JPEG, q, bos)
+                  out = Base64.encodeToString(bos.toByteArray(), Base64.NO_WRAP)
+                  if (out.length <= 420000) break
+                  q -= 12
+              }
+              return out
+          }
+
+          private fun ccAttEncode(src: Bitmap): String {
+              val flat = Bitmap.createBitmap(src.width, src.height, Bitmap.Config.ARGB_8888)
+              val cv = Canvas(flat)
+              cv.drawColor(Color.WHITE)
+              cv.drawBitmap(src, 0f, 0f, null)
+              for (side in intArrayOf(1024, 800, 600)) {
+                  val s = ccAttToJpegB64(flat, side)
+                  if (s.length <= 420000) return s
+              }
+              return ccAttToJpegB64(flat, 480)
+          }
+
+          private fun ccAttLoadImage(ctx: Context, uri: Uri): Bitmap {
+              val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+              ctx.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
+              var sample = 1
+              while (maxOf(opts.outWidth, opts.outHeight) / sample > 2048) sample *= 2
+              val o2 = BitmapFactory.Options().apply { inSampleSize = sample }
+              var bmp = ctx.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, o2) }
+                  ?: throw Exception("تعذر قراءة الصورة")
+              try {
+                  ctx.contentResolver.openInputStream(uri)?.use { ins ->
+                      val ex = android.media.ExifInterface(ins)
+                      val orient = ex.getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION, 1)
+                      val deg = when (orient) {
+                          6 -> 90f
+                          3 -> 180f
+                          8 -> 270f
+                          else -> 0f
+                      }
+                      if (deg != 0f) {
+                          val mx = Matrix()
+                          mx.postRotate(deg)
+                          bmp = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, mx, true)
+                      }
+                  }
+              } catch (e: Exception) {
+              }
+              return bmp
+          }
+
+          private fun ccAttPdf(ctx: Context, uri: Uri, name: String): List<CcAttach> {
+              val pfd = ctx.contentResolver.openFileDescriptor(uri, "r") ?: throw Exception("تعذر فتح الملف")
+              val out = ArrayList<CcAttach>()
+              pfd.use {
+                  val r = PdfRenderer(it)
+                  val n = minOf(r.pageCount, 2)
+                  for (i in 0 until n) {
+                      val page = r.openPage(i)
+                      val w = 900
+                      val h = maxOf(1, (w.toLong() * page.height / page.width).toInt())
+                      val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                      bmp.eraseColor(Color.WHITE)
+                      page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                      page.close()
+                      out.add(CcAttach(name + " (ص" + (i + 1) + ")", "image", "image/jpeg", ccAttEncode(bmp)))
+                  }
+                  r.close()
+              }
+              if (out.isEmpty()) throw Exception("ملف PDF فارغ")
+              return out
+          }
+
+          private fun ccAttUnxml(s: String): String =
+              s.replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'")
+
+          private fun ccAttOffice(ctx: Context, uri: Uri, ext: String): String {
+              val sb = StringBuilder()
+              val tags = Regex("<[^>]+>")
+              val slide = Regex("ppt/slides/slide\\d+\\.xml")
+              ctx.contentResolver.openInputStream(uri)?.use { raw ->
+                  ZipInputStream(raw.buffered()).use { z ->
+                      var e = z.nextEntry
+                      while (e != null && sb.length < 30000) {
+                          val n = e.name
+                          val want = when (ext) {
+                              "docx" -> n == "word/document.xml"
+                              "xlsx" -> n == "xl/sharedStrings.xml"
+                              else -> slide.matches(n)
+                          }
+                          if (want) {
+                              val xml = z.readBytes().toString(Charsets.UTF_8)
+                              val marked = when (ext) {
+                                  "docx" -> xml.replace("</w:p>", "\n")
+                                  "xlsx" -> xml.replace("</si>", "\n")
+                                  else -> xml.replace("</a:p>", "\n")
+                              }
+                              if (ext == "pptx") sb.append("\n[شريحة]\n")
+                              sb.append(ccAttUnxml(tags.replace(marked, "")))
+                          }
+                          e = z.nextEntry
+                      }
+                  }
+              }
+              return sb.toString().trim()
+          }
+
+          private fun ccAttText(ctx: Context, uri: Uri): String {
+              val r = ctx.contentResolver.openInputStream(uri)?.use { ins ->
+                  val buf = ByteArray(40000)
+                  var n = 0
+                  while (n < buf.size) {
+                      val k = ins.read(buf, n, buf.size - n)
+                      if (k < 0) break
+                      n += k
+                  }
+                  String(buf, 0, n, Charsets.UTF_8)
+              }
+              return r ?: ""
+          }
+
+          internal fun ccAttLoad(ctx: Context, uri: Uri): List<CcAttach> {
+              val name = ccAttName(ctx, uri)
+              val ext = name.substringAfterLast('.', "").lowercase()
+              val mime = (ctx.contentResolver.getType(uri) ?: "").lowercase()
+              return when {
+                  mime.startsWith("image/") ->
+                      listOf(CcAttach(name, "image", "image/jpeg", ccAttEncode(ccAttLoadImage(ctx, uri))))
+                  mime == "application/pdf" || ext == "pdf" -> ccAttPdf(ctx, uri, name)
+                  ext == "docx" || ext == "xlsx" || ext == "pptx" -> {
+                      val t = ccAttOffice(ctx, uri, ext)
+                      if (t.isBlank()) throw Exception("لم أجد نصاً داخل الملف")
+                      listOf(CcAttach(name, "text", "text/plain", t.take(14000)))
+                  }
+                  mime.startsWith("text/") || mime == "application/json" || mime == "application/xml" || ext in CC_TEXT_EXT -> {
+                      val t = ccAttText(ctx, uri)
+                      if (t.isBlank()) throw Exception("الملف فارغ")
+                      listOf(CcAttach(name, "text", "text/plain", t.take(14000)))
+                  }
+                  mime.startsWith("audio/") || mime.startsWith("video/") ->
+                      throw Exception("الصوت والفيديو من «الأدوات» (⋮ ثم الأدوات)")
+                  else -> throw Exception("نوع الملف غير مدعوم هنا: " + (if (ext.isEmpty()) mime else ext))
+              }
+          }
+
+          internal fun ccAttPick(ctx: Context, uri: Uri, haveCount: Int, haveChars: Int, onOk: (List<CcAttach>) -> Unit) {
+              val ui = Handler(Looper.getMainLooper())
+              if (haveCount >= 4) {
+                  Toast.makeText(ctx, "الحد الأقصى 4 مرفقات", Toast.LENGTH_SHORT).show()
+                  return
+              }
+              Toast.makeText(ctx, "⏳ جاري تجهيز المرفق...", Toast.LENGTH_SHORT).show()
+              Thread {
+                  var list: List<CcAttach> = emptyList()
+                  var err = ""
+                  try {
+                      list = ccAttLoad(ctx, uri)
+                  } catch (e: Throwable) {
+                      err = e.message ?: "تعذر قراءة الملف"
+                  }
+                  ui.post {
+                      if (err.isNotEmpty()) {
+                          Toast.makeText(ctx, err, Toast.LENGTH_LONG).show()
+                      } else {
+                          val total = haveChars + list.sumOf { it.data.length }
+                          if (haveCount + list.size > 4 || total > 1300000) {
+                              Toast.makeText(ctx, "المرفقات كبيرة، أزل بعضها أولاً", Toast.LENGTH_LONG).show()
+                          } else {
+                              onOk(list)
+                          }
+                      }
+                  }
+              }.start()
+          }
+          EOF_K
+
+      - name: Write Maintenance.kt
+        run: |
+          cat > app/src/main/java/com/chad/app/Maintenance.kt <<'EOF_K'
+          package com.chad.app
+
+          import android.content.Context
+          import androidx.compose.foundation.layout.Column
+          import androidx.compose.foundation.layout.Spacer
+          import androidx.compose.foundation.layout.fillMaxWidth
+          import androidx.compose.foundation.layout.height
+          import androidx.compose.foundation.layout.heightIn
+          import androidx.compose.foundation.rememberScrollState
+          import androidx.compose.foundation.verticalScroll
+          import androidx.compose.material3.AlertDialog
+          import androidx.compose.material3.OutlinedTextField
+          import androidx.compose.material3.Text
+          import androidx.compose.material3.TextButton
+          import androidx.compose.runtime.Composable
+          import androidx.compose.runtime.getValue
+          import androidx.compose.runtime.mutableStateOf
+          import androidx.compose.runtime.remember
+          import androidx.compose.runtime.rememberCoroutineScope
+          import androidx.compose.runtime.setValue
+          import androidx.compose.ui.Modifier
+          import androidx.compose.ui.platform.LocalContext
+          import androidx.compose.ui.unit.dp
+          import androidx.compose.ui.unit.sp
+          import kotlinx.coroutines.Dispatchers
+          import kotlinx.coroutines.launch
+          import kotlinx.coroutines.withContext
+          import org.json.JSONObject
+          import java.net.HttpURLConnection
+          import java.net.URL
+
+          private val CC_MAINT_NOTES = """
+          🔧 أهم قواعد الصيانة
+
+          • لا تُعِد تشغيل setup-android من 1 إلى 19: تكتب ملفات قديمة فوق الجديدة. الآمن إعادة تشغيل 22 و23 فقط.
+          • إذا ظهرت «المسار غير موجود»: شغّل Rescue Worker Deploy (setup-android-22) ثم Gemini Doctor (setup-android-23).
+          • عند انسحاب موديل أو تغيّره: شغّل Gemini Doctor (setup-android-23)، يختار الأنسب لمفتاحك تلقائياً.
+          • أخطاء 503 و429 من Gemini عادية: الخادم ينتقل تلقائياً للمزود التالي.
+          • GH_PUBLISH_TOKEN ينتهي بعد 30 إلى 90 يوماً: جدّده من إعدادات GitHub وحدّث الـ Secret بنفس الاسم.
+          • إن تسرّب APP_TOKEN: غيّره في GitHub Secrets، شغّل setup-android-14، وأدخله من ⋮ ثم مفتاح الوصول.
+          • التوقيع الثابت: ثبّت CHAD-signed مرة واحدة بعد حذف النسخة القديمة، وبعدها تُثبَّت التحديثات فوقها مباشرة.
+          • المستودعات chad-app-* تتراكم في حسابك: احذف غير المهم من إعدادات كل مستودع.
+          • الإصلاح التلقائي يتوقف بعد 3 محاولات: بعدها تدخّل يدوي.
+          • المرفقات: الصور وPDF (أول صفحتين) تُرسل كصور مصغّرة، والنصوص وDOCX وXLSX وPPTX كنص. الصوت والفيديو من شاشة الأدوات.
+          • خطأ الحصة: مفتاح Gemini المجاني محدود بالدقيقة واليوم. إن تكرر انتظر، أو أضف مفتاح OpenRouter أو Groq.
+          • نقطة دخول الخادم هي worker/entry.js (wrangler.toml، سطر main). لا تُعِد تفعيل workflow النشر القديم في .github/disabled.
+          """.trimIndent()
+
+          private fun ccMaintProviders(ctx: Context): String {
+              return try {
+                  val prefs = ctx.getSharedPreferences("chad_prefs", Context.MODE_PRIVATE)
+                  val base = prefs.getString("worker_url", DEFAULT_WORKER_URL).orEmpty().trim()
+                      .trimEnd('/').replace(Regex("/api/.*$"), "")
+                  val c = URL(base + "/api/providers").openConnection() as HttpURLConnection
+                  c.setRequestProperty("Connection", "close")
+                  c.setRequestProperty("X-CHAD-Key", CcAuth.key)
+                  c.connectTimeout = 15000
+                  c.readTimeout = 20000
+                  val code = c.responseCode
+                  val stream = if (code in 200..299) c.inputStream else c.errorStream
+                  val txt = stream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                  if (code !in 200..299) {
+                      "فشل (" + code + "): " + txt.take(120)
+                  } else {
+                      val arr = JSONObject(txt).optJSONArray("providers")
+                      if (arr == null) {
+                          "لا توجد بيانات"
+                      } else {
+                          val sb = StringBuilder()
+                          for (i in 0 until arr.length()) {
+                              val p = arr.getJSONObject(i)
+                              val ok = p.optString("status") == "جاهز"
+                              sb.append(if (ok) "🟢 " else "🟠 ").append(p.optString("id"))
+                              if (!ok) {
+                                  sb.append(" — ").append(p.optString("reason")).append(" (").append(p.optInt("minutes")).append(" د)")
+                              }
+                              sb.append('\n')
+                          }
+                          sb.toString().trim()
+                      }
+                  }
+              } catch (e: Exception) {
+                  "تعذر الاتصال: " + e.message
+              }
+          }
+
+          @Composable
+          internal fun CcMaintenanceDialog(onClose: () -> Unit) {
+              val ctx = LocalContext.current
+              val prefs = remember { ctx.getSharedPreferences("chad_prefs", Context.MODE_PRIVATE) }
+              var mine by remember { mutableStateOf(prefs.getString("maint_notes", "").orEmpty()) }
+              var status by remember { mutableStateOf("") }
+              var checking by remember { mutableStateOf(false) }
+              val scope = rememberCoroutineScope()
+              AlertDialog(
+                  onDismissRequest = {
+                      prefs.edit().putString("maint_notes", mine).apply()
+                      onClose()
+                  },
+                  title = { Text("🛠️ الصيانة والملاحظات") },
+                  text = {
+                      Column(modifier = Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState())) {
+                          Text(CC_MAINT_NOTES, fontSize = 13.sp)
+                          Spacer(modifier = Modifier.height(12.dp))
+                          TextButton(onClick = {
+                              if (!checking) {
+                                  checking = true
+                                  status = "⏳ جاري الفحص..."
+                                  scope.launch {
+                                      status = withContext(Dispatchers.IO) { ccMaintProviders(ctx) }
+                                      checking = false
+                                  }
+                              }
+                          }) { Text("فحص حالة المزودين الآن") }
+                          if (status.isNotEmpty()) Text(status, fontSize = 12.sp)
+                          Spacer(modifier = Modifier.height(12.dp))
+                          Text("ملاحظاتي الخاصة:", fontSize = 13.sp)
+                          OutlinedTextField(
+                              value = mine,
+                              onValueChange = { mine = it },
+                              modifier = Modifier.fillMaxWidth(),
+                              maxLines = 6
+                          )
+                      }
+                  },
+                  confirmButton = {
+                      TextButton(onClick = {
+                          prefs.edit().putString("maint_notes", mine).apply()
+                          onClose()
+                      }) { Text("حفظ وإغلاق") }
+                  }
+              )
+          }
+          EOF_K
+
+      - name: Patch ChatActivity.kt
+        run: |
+          python3 - <<'EOF_PY'
+          p = "app/src/main/java/com/chad/app/ChatActivity.kt"
+          s = open(p, encoding="utf-8").read()
+          if "CcMaintenanceDialog" in s:
+              print("already patched")
+          else:
+              def need(c, msg):
+                  if not c:
+                      raise SystemExit("FAILED: " + msg)
+
+              def rep(old, new):
+                  global s
+                  need(s.count(old) == 1, "anchor missing or not unique: " + old[:60])
+                  s = s.replace(old, new, 1)
+
+              rep("import androidx.activity.compose.setContent",
+                  "import androidx.activity.compose.setContent\nimport androidx.activity.compose.rememberLauncherForActivityResult\nimport androidx.activity.result.contract.ActivityResultContracts")
+
+              rep("val listState = rememberLazyListState()",
+                  "val listState = rememberLazyListState()\n"
+                  "              val attachments = remember { mutableStateListOf<CcAttach>() }\n"
+                  "              val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->\n"
+                  "                  if (uri != null) {\n"
+                  "                      ccAttPick(ctx, uri, attachments.size, attachments.sumOf { it.data.length }) { list -> attachments.addAll(list) }\n"
+                  "                  }\n"
+                  "              }")
+
+              rep("val text = input.trim()",
+                  'val text = input.trim().ifEmpty { if (attachments.isNotEmpty()) "حلّل المرفقات وأخبرني بأهم ما فيها" else "" }')
+
+              rep("if (text.isEmpty() || busy) return",
+                  "if ((text.isEmpty() && attachments.isEmpty()) || busy) return")
+
+              rep('msgs.add(CcMsg("user", text))',
+                  'msgs.add(CcMsg("user", (if (attachments.isNotEmpty()) attachments.joinToString("\\n") { "📎 " + it.name } + "\\n" else "") + text))')
+
+              rep("val chosen = agent",
+                  "val chosen = agent\n                  CcAtt.pending = attachments.toList()\n                  attachments.clear()")
+
+              rep("val res = withContext(Dispatchers.IO) { ccCall(url, text, chosen, history) }",
+                  "val res = withContext(Dispatchers.IO) { ccCall(url, text, chosen, history) }\n                      CcAtt.pending = emptyList()")
+
+              rep('val body = JSONObject().put("prompt", prompt).put("agent", agent).put("history", arr)',
+                  'val body = JSONObject().put("prompt", prompt).put("agent", agent).put("history", arr)\n'
+                  '                  if (CcAtt.pending.isNotEmpty()) body.put("attachments", ccAttJson(CcAtt.pending))')
+
+              chips = (
+                  "if (attachments.isNotEmpty()) {\n"
+                  "    Row(\n"
+                  "        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 10.dp),\n"
+                  "        horizontalArrangement = Arrangement.spacedBy(6.dp)\n"
+                  "    ) {\n"
+                  "        attachments.toList().forEach { a ->\n"
+                  '            Text(\n'
+                  '                "📎 " + a.name.take(18) + "  ✕",\n'
+                  "                fontSize = 12.sp,\n"
+                  "                color = WaTeal,\n"
+                  "                modifier = Modifier\n"
+                  "                    .clip(RoundedCornerShape(50))\n"
+                  "                    .background(Color.White)\n"
+                  "                    .clickable { attachments.remove(a) }\n"
+                  "                    .padding(horizontal = 12.dp, vertical = 6.dp)\n"
+                  "            )\n"
+                  "        }\n"
+                  "    }\n"
+                  "}\n"
+              )
+              rep("// شريط الإدخال", chips + "// شريط الإدخال")
+
+              btn = (
+                  "Spacer(modifier = Modifier.width(6.dp))\n"
+                  "Box(\n"
+                  "    modifier = Modifier\n"
+                  "        .size(46.dp)\n"
+                  "        .clip(CircleShape)\n"
+                  "        .background(Color.White)\n"
+                  '        .clickable { picker.launch("*/*") },\n'
+                  "    contentAlignment = Alignment.Center\n"
+                  ') { Text("📎", fontSize = 20.sp) }\n'
+              )
+              rep("Spacer(modifier = Modifier.width(6.dp))", btn + "Spacer(modifier = Modifier.width(6.dp))")
+
+              rep("var keyDialog by remember { mutableStateOf(false) }",
+                  "var keyDialog by remember { mutableStateOf(false) }\n"
+                  "              var maintDialog by remember { mutableStateOf(false) }\n"
+                  "              if (maintDialog) { CcMaintenanceDialog { maintDialog = false } }")
+
+              rep('DropdownMenuItem(text = { Text("مفتاح الوصول") }',
+                  'DropdownMenuItem(text = { Text("🛠️ الصيانة والملاحظات") }, onClick = { menu = false; maintDialog = true })\n'
+                  '                              DropdownMenuItem(text = { Text("مفتاح الوصول") }')
+
+              open(p, "w", encoding="utf-8").write(s)
+              print("patched")
+          EOF_PY
+          grep -n "CcAtt\|CcMaintenanceDialog\|picker" app/src/main/java/com/chad/app/ChatActivity.kt | head -n 30
+
+      - name: Commit
+        run: |
+          git config user.name "chad-bot"
+          git config user.email "bot@users.noreply.github.com"
+          git add worker app
+          git commit -m "Attachments button and maintenance screen" || echo "nothing to commit"
+          git pull --rebase --autostash origin main
+          git push origin HEAD:main
+
+      - name: Deploy
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+
+      - name: Trigger APK build
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run android-build.yml --ref main
+
+      - name: Smoke test
+        env:
+          APP_TOKEN: ${{ secrets.APP_TOKEN }}
+        run: |
+          U=https://chad-brain.issamfhd6.workers.dev
+          sleep 15
+          echo "== text attachment"
+          jq -n --arg t "Project notes: the login screen must support fingerprint. Deadline is Friday." \
+            '{agent:"ANDROID_ARCHITECT", prompt:"لخّص الملف المرفق بسطر واحد", attachments:[{name:"notes.txt", kind:"text", mime:"text/plain", data:$t}]}' > /tmp/a1.json
+          curl -s -m 150 -X POST $U/api/agent -H "Content-Type: application/json" -H "X-CHAD-Key: $APP_TOKEN" --data-binary @/tmp/a1.json -o /tmp/r1.json || true
+          jq -r '"success=\(.success) provider=\(.provider)"' /tmp/r1.json || head -c 300 /tmp/r1.json
+          jq -r '(.content // .error // "")[0:250]' /tmp/r1.json || true
+          echo "== image attachment (64x64 red square)"
+          python3 - <<'EOF_PY'
+          import zlib, struct, base64
+          w = h = 64
+          raw = b"".join(b"\x00" + b"\xff\x00\x00" * w for _ in range(h))
+          def chunk(t, d):
+              c = struct.pack(">I", len(d)) + t + d
+              return c + struct.pack(">I", zlib.crc32(t + d) & 0xffffffff)
+          png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
+          open("/tmp/red.b64", "w").write(base64.b64encode(png).decode())
+          EOF_PY
+          jq -n --rawfile d /tmp/red.b64 \
+            '{agent:"ANDROID_ARCHITECT", prompt:"What is the dominant color of the attached image? Answer with one word.", attachments:[{name:"red.png", kind:"image", mime:"image/png", data:$d}]}' > /tmp/a2.json
+          curl -s -m 150 -X POST $U/api/agent -H "Content-Type: application/json" -H "X-CHAD-Key: $APP_TOKEN" --data-binary @/tmp/a2.json -o /tmp/r2.json || true
+          jq -r '"success=\(.success) provider=\(.provider)"' /tmp/r2.json || head -c 300 /tmp/r2.json
+          jq -r '"failures before success: \((.tried // []) | join(" ; "))"' /tmp/r2.json || true
+          jq -r '(.content // .error // "")[0:150]' /tmp/r2.json || true
+          echo "== stability"
+          sleep 30
+          A=$(curl -s -o /dev/null -w "%{http_code}" -H "X-CHAD-Key: $APP_TOKEN" $U/api/agent)
+          K=$(curl -s -o /dev/null -w "%{http_code}" $U/api/keystore)
+          echo "/api/agent = $A (expect 200), /api/keystore = $K (expect 403)"
