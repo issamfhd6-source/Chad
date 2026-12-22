@@ -1,0 +1,167 @@
+name: Gemini Doctor (setup-android-23)
+on: workflow_dispatch
+permissions:
+  contents: write
+  actions: write
+jobs:
+  doctor:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.GH_PUBLISH_TOKEN }}
+
+      - name: Test Gemini models with your key
+        id: gem
+        env:
+          GEM: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          BEST=""
+          SECOND=""
+          if [ -z "$GEM" ]; then
+            echo "GEMINI_API_KEY غير موجود بـ GitHub Secrets"
+          else
+            for M in gemini-3.8-flash gemini-3.7-flash gemini-3.6-flash gemini-3.5-flash gemini-3-flash-preview gemini-2.5-pro gemini-2.5-flash gemini-flash-latest gemini-2.5-flash-lite; do
+              CODE=$(curl -s -m 60 -o /tmp/g.json -w "%{http_code}" \
+                -H "Content-Type: application/json" -H "x-goog-api-key: $GEM" \
+                -d '{"contents":[{"parts":[{"text":"Reply with the single word OK"}]}],"generationConfig":{"maxOutputTokens":300}}' \
+                "https://generativelanguage.googleapis.com/v1beta/models/$M:generateContent") || true
+              MSG=$(jq -r '.error.message // empty' /tmp/g.json 2>/dev/null | head -c 110) || true
+              echo "$M -> $CODE $MSG"
+              if [ "$CODE" = "200" ]; then
+                if [ -z "$BEST" ]; then BEST="$M"; elif [ -z "$SECOND" ]; then SECOND="$M"; fi
+              fi
+              if [ -n "$BEST" ] && [ -n "$SECOND" ]; then break; fi
+              sleep 7
+            done
+          fi
+          echo "best=$BEST" >> "$GITHUB_OUTPUT"
+          echo "second=$SECOND" >> "$GITHUB_OUTPUT"
+          echo "== selected: best=[$BEST] second=[$SECOND]"
+          if [ -n "$BEST" ]; then
+            echo "== OpenAI-compatible endpoint (the one the worker uses):"
+            curl -s -m 60 -w "\nHTTP %{http_code}\n" \
+              -H "Authorization: Bearer $GEM" -H "Content-Type: application/json" \
+              -d "{\"model\":\"$BEST\",\"messages\":[{\"role\":\"user\",\"content\":\"Reply with the single word OK\"}],\"max_tokens\":300}" \
+              https://generativelanguage.googleapis.com/v1beta/openai/chat/completions | head -c 500 || true
+            echo
+          else
+            echo "لا يوجد موديل أعطى 200. اقرأ الرسائل أعلاه (حصة؟ مفتاح؟ منطقة؟)"
+          fi
+
+      - name: Patch providers.js and agents.js
+        run: |
+          python3 - <<'EOF_PY'
+          p = "worker/providers.js"
+          s = open(p, encoding="utf-8").read()
+          n = 0
+          a = 'uniq([env.GEMINI_MODEL || "gemini-2.5-flash", "gemini-2.5-flash-lite"])'
+          if a in s:
+              s = s.replace(a, 'uniq([env.GEMINI_MODEL || "gemini-2.5-flash", env.GEMINI_MODEL2 || "gemini-2.5-flash", "gemini-2.5-flash-lite"])')
+              n += 1
+          b = "return oai(GEM_URL, env.GEMINI_API_KEY, m, x, null, mt);"
+          if b in s:
+              s = s.replace(b, "return oai(GEM_URL, env.GEMINI_API_KEY, m, x, null, Math.max(mt || 0, 8000));")
+              n += 1
+          c = 'return { provider: c.id, content: content, notice: uniqN.join(" | ") };'
+          if c in s:
+              s = s.replace(c, 'return { provider: c.id, content: content, notice: uniqN.join(" | "), tried: tried.slice() };')
+              n += 1
+          open(p, "w", encoding="utf-8").write(s)
+          print("providers.js replacements:", n, "of 3")
+
+          p = "worker/agents.js"
+          s = open(p, encoding="utf-8").read()
+          n = 0
+          a = "return { provider: r.provider, content: r.content, notice: r.notice };"
+          if a in s:
+              s = s.replace(a, "return { provider: r.provider, content: r.content, notice: r.notice, tried: r.tried };")
+              n += 1
+          b = 'notice: out.notice || "",'
+          if b in s and "tried: out.tried" not in s:
+              s = s.replace(b, 'notice: out.notice || "", tried: out.tried || [],')
+              n += 1
+          open(p, "w", encoding="utf-8").write(s)
+          print("agents.js replacements:", n, "of 2")
+          EOF_PY
+          for f in worker/providers.js worker/agents.js; do
+            b=$(basename "$f" .js)
+            cp "$f" "/tmp/$b.mjs"
+            node --check "/tmp/$b.mjs" && echo "syntax ok: $f"
+          done
+
+      - name: Commit
+        run: |
+          git config user.name "chad-bot"
+          git config user.email "bot@users.noreply.github.com"
+          git add worker
+          git commit -m "Gemini doctor: model fallback and failure trace" || echo "nothing to commit"
+          git pull --rebase --autostash origin main
+          git push origin HEAD:main
+
+      - name: Store chosen models in Cloudflare
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          BEST: ${{ steps.gem.outputs.best }}
+          SECOND: ${{ steps.gem.outputs.second }}
+        run: |
+          if [ -n "$BEST" ]; then
+            printf '%s' "$BEST" | npx --yes wrangler secret put GEMINI_MODEL
+          else
+            echo "لا يوجد موديل مختبَر. أبقيت الإعداد الافتراضي."
+          fi
+          if [ -n "$SECOND" ]; then
+            printf '%s' "$SECOND" | npx --yes wrangler secret put GEMINI_MODEL2
+          fi
+
+      - name: Deploy
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+
+      - name: Smoke test
+        env:
+          APP_TOKEN: ${{ secrets.APP_TOKEN }}
+        run: |
+          U=https://chad-brain.issamfhd6.workers.dev
+          sleep 15
+          echo "== chat"
+          curl -s -m 150 -X POST $U/api/agent -H "Content-Type: application/json" -H "X-CHAD-Key: $APP_TOKEN" \
+            -d '{"agent":"ANDROID_ARCHITECT","prompt":"اشرح ViewModel بسطر واحد"}' -o /tmp/c.json || true
+          jq -r '"success=\(.success) provider=\(.provider)"' /tmp/c.json || head -c 300 /tmp/c.json
+          jq -r '"failures before success: \((.tried // []) | join(" ; "))"' /tmp/c.json || true
+          jq -r '(.content // .error // "")[0:200]' /tmp/c.json || true
+          echo "== providers state"
+          curl -s -m 20 -H "X-CHAD-Key: $APP_TOKEN" $U/api/providers | jq -c '.providers[]' || true
+          echo "== packager"
+          curl -s -m 175 -X POST $U/api/agent -H "Content-Type: application/json" -H "X-CHAD-Key: $APP_TOKEN" \
+            -d '{"agent":"PACKAGER_AGENT","name":"TodoApp","prompt":"تطبيق قائمة مهام بسيط فيه إضافة وحذف ومربع اختيار"}' -o /tmp/p.json || true
+          jq -r '"success=\(.success) provider=\(.provider)"' /tmp/p.json || head -c 300 /tmp/p.json
+          jq -r '"files: \([.files[]?.path] | join(", "))"' /tmp/p.json || true
+          jq -r '(.content // .error // "") | .[-600:]' /tmp/p.json || true
+
+      - name: Try the stable signing now
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh workflow run sign-chad.yml --ref main
+          echo "تم إطلاق Sign CHAD APK. افتحه من Actions بعد دقيقة وانظر النتيجة."
+
+      - name: Stability recheck after 45 seconds
+        env:
+          APP_TOKEN: ${{ secrets.APP_TOKEN }}
+        run: |
+          sleep 45
+          U=https://chad-brain.issamfhd6.workers.dev
+          A=$(curl -s -o /dev/null -w "%{http_code}" -H "X-CHAD-Key: $APP_TOKEN" $U/api/agent)
+          K=$(curl -s -o /dev/null -w "%{http_code}" $U/api/keystore)
+          echo "/api/agent = $A (expect 200)"
+          echo "/api/keystore = $K (expect 403)"
+          if [ "$A" != "200" ] || [ "$K" != "403" ]; then
+            echo "❌ شي ما زال يكتب فوق النشر"
+            exit 1
+          fi
+          echo "✅ النشر ثابت"
