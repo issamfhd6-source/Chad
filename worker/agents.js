@@ -1,6 +1,6 @@
 import { projectContext } from "./memory.js";
 import { buildUserContent } from "./attach.js";
-import { PACKAGER_PROMPT_V2, buildQualityPackage } from "./quality.js";
+import { PACKAGER_PROMPT_V2, PACKAGER_PROMPT_CUSTOM, isCustomProject, buildQualityPackage } from "./quality.js";
 import { chatFailover } from "./providers.js";
 import { PACKAGER_PROMPT, buildPackage } from "./packager.js";
 const RULES = "Project CHAD A.V.S, package com.chad.app. Android minSdk 26, compileSdk 34, Kotlin 1.9.22, Compose BOM 2023.10.01, compiler ext 1.5.8, AGP 8.2.2, Gradle 8.2. Free services only. Never mention Google trademarks in UI text. Answer in clear Arabic, code in English. Prefer small patches; for big files propose a GitHub Actions generator workflow.";
@@ -82,14 +82,14 @@ export async function handleAgent(body, env) {
   const prompt = String(body.prompt || "").slice(0, 8000);
   if (!prompt) return { success: false, task: "agent", error: "prompt مطلوب" };
   let agent = String(body.agent || "auto").toUpperCase();
-  if (!SYSTEMS[agent]) agent = route(prompt);
+  if (!SYSTEMS[agent]) agent = (Array.isArray(body.project) && body.project.length && /(عدل|عدّل|أضف|اضف|غير|غيّر|احذف|أصلح|اصلح|حسن|حسّن|حول|حوّل|add |change|fix|modify|refactor|update|remove|implement|create)/i.test(prompt)) ? "PACKAGER_AGENT" : route(prompt);
   const hist = Array.isArray(body.history) ? body.history.slice(-10) : [];
-  const messages = [{ role: "system", content: SYSTEMS[agent] }];
+  const messages = [{ role: "system", content: (agent === "PACKAGER_AGENT" && isCustomProject(body.project)) ? PACKAGER_PROMPT_CUSTOM : SYSTEMS[agent] }];
   for (const m of hist) {
     if (m && (m.role === "user" || m.role === "assistant") && m.content)
       messages.push({ role: m.role, content: String(m.content).slice(0, 4000) });
   }
-  messages.push({ role: "user", content: buildUserContent((projectContext(body.project) ? projectContext(body.project) + "\n\nREQUEST:\n" + prompt : prompt), body.attachments) });
+  messages.push({ role: "user", content: buildUserContent((projectContext(body.project, prompt) ? projectContext(body.project, prompt) + "\n\nREQUEST:\n" + prompt : prompt), body.attachments) });
   try {
     const out = await callLLM(env, messages);
     if (agent === "PACKAGER_AGENT") {

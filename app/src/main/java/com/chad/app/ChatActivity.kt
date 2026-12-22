@@ -348,7 +348,17 @@ if (keyDialog) {
               val attachments = remember { mutableStateListOf<CcAttach>() }
               val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
                   if (uri != null) {
-                      ccAttPick(ctx, uri, attachments.size, attachments.sumOf { it.data.length }) { list -> attachments.addAll(list) }
+                      ccAttPick(ctx, uri, attachments.size, attachments.sumOf { it.data.length }) { list ->
+    list.forEach { a ->
+        if (a.kind == "project") {
+            val cnt = try { JSONArray(a.data).length() } catch (e: Exception) { 0 }
+            msgs.add(CcMsg("assistant", "📦 تم تحميل المشروع «" + a.name + "» (" + cnt + " ملف).\nاكتب ما تريده: شرح المشروع، إضافة ميزة، تعديل شاشة، أو إصلاح خطأ. وبعد التعديل اضغط «🚀 ابنِ على GitHub».", "مشروع مرفوع", pkg = a.data))
+            ccSave(prefs, msgs)
+        } else {
+            attachments.add(a)
+        }
+    }
+}
                   }
               }
 

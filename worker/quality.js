@@ -135,12 +135,12 @@ function collectDeclared(src, set) {
   while ((m = re.exec(s)) !== null) set.add(m[1]);
 }
 
- function fixImports(src, declared) {
+ function fixImports(src, declared, custom) {
   let lines = String(src).split("\n");
   let m2 = 0;
   lines = lines.map(function (l) {
     const m = /^(\s*import\s+)androidx\.compose\.material\.(\w+|\*)(\s*)$/.exec(l);
-    if (m && (m[2] === "*" || M3.has(m[2]))) {
+    if (m && !custom && (m[2] === "*" || M3.has(m[2]))) {
       m2++;
       return m[1] + "androidx.compose.material3." + m[2] + m[3];
     }
@@ -161,6 +161,7 @@ function collectDeclared(src, set) {
   T.forEach(function (r) {
     const name = r[0];
     const path = r[1];
+    if (custom && custom.noM3 && path.indexOf("androidx.compose.material3.") === 0) return;
     if (names.has(name)) return;
     if (/^[A-Z]/.test(name) && declared.has(name)) return;
     if (wild.has(path.slice(0, path.lastIndexOf(".")))) return;
@@ -198,7 +199,7 @@ function collectDeclared(src, set) {
     else lines.splice.apply(lines, [pkgIdx + 1, 0, ""].concat(addl));
   }
   let optin = 0;
-  if (/(^|[^.\w])(TopAppBar|CenterAlignedTopAppBar|MediumTopAppBar|LargeTopAppBar|ModalBottomSheet|ExposedDropdownMenuBox|SearchBar|DatePicker|TimePicker|FilterChip|AssistChip|SuggestionChip|InputChip|BottomSheetScaffold)\s*[({<]/.test(body) && !/OptIn\s*\(/.test(src)) {
+  if (/(^|[^.\w])(TopAppBar|CenterAlignedTopAppBar|MediumTopAppBar|LargeTopAppBar|ModalBottomSheet|ExposedDropdownMenuBox|SearchBar|DatePicker|TimePicker|FilterChip|AssistChip|SuggestionChip|InputChip|BottomSheetScaffold)\s*[({<]/.test(body) && !/OptIn\s*\(/.test(src) && !(custom && custom.noM3)) {
     lines.unshift("@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)");
     optin = 1;
   }
@@ -381,6 +382,7 @@ function depsFor(kt) {
 
 function buildGradle(pkg, deps) {
   const L = [
+    "// generated-by-chad",
     "plugins {",
     '    id("com.android.application")',
     '    id("org.jetbrains.kotlin.android")',
@@ -465,6 +467,8 @@ export async function buildQualityPackage(env, text, nameIn, prompt, existing) {
     if (fb.length) parsed = { files: fb, notes: raw.replace(/```[\s\S]*?```/g, "").trim() };
   }
   if (!parsed.files.length) return { name: name, files: [], summary: raw };
+  const exIn = Array.isArray(existing) ? existing : [];
+  if (isCustomProject(exIn)) return await buildCustom(env, exIn, parsed, name, prompt);
 
   const map = new Map();
   addFiles(map, Array.isArray(existing) ? existing : []);
@@ -525,4 +529,138 @@ export async function buildQualityPackage(env, text, nameIn, prompt, existing) {
   const summary = notes + "📦 المشروع جاهز: " + final.length + " ملف\n" + list + q +
     "\n\nاضغط «حفظ المشروع ZIP» أو «🚀 ابنِ على GitHub».";
   return { name: name, files: final, summary: summary };
+}
+
+export const PACKAGER_PROMPT_CUSTOM = [
+  "You are modifying an EXISTING Android project given as CURRENT PROJECT.",
+  "Keep its package names, folder structure, libraries, UI technology (Compose or XML Views) and build setup.",
+  "Output ONLY the files you change or add, each with its COMPLETE new content (no TODO, no placeholders, no '...'), under app/: Kotlin, Java, XML layouts/values/drawables, AndroidManifest.xml if needed, and app/build.gradle(.kts) only when a dependency must be added.",
+  "Never change Gradle, AGP or Kotlin versions, root build files or workflows.",
+  "Write every import explicitly and match the existing code style.",
+  "Format EXACTLY for every file:\n=== FILE: path/to/file ===\n<raw file content, no markdown fences>\n=== END ===",
+  "Write one short Arabic line before the files and 2-3 short Arabic notes after them."
+].join(" ");
+
+export function isCustomProject(ex) {
+  if (!Array.isArray(ex)) return false;
+  let g = null;
+  ex.forEach(function (f) {
+    if (f && /^app\/build\.gradle(\.kts)?$/.test(String(f.path || ""))) g = f;
+  });
+  return !!g && String(g.content || "").indexOf("generated-by-chad") < 0;
+}
+
+function addDeps(g, deps) {
+  const missing = deps.filter(function (d) {
+    return g.content.indexOf(d.split(":").slice(0, 2).join(":")) < 0;
+  });
+  if (!missing.length) return [];
+  const m = /dependencies\s*\{/.exec(g.content);
+  if (!m) return [];
+  const kts = /\.kts$/.test(g.path);
+  const lines = missing.map(function (d) {
+    return kts ? '    implementation("' + d + '")' : '    implementation "' + d + '"';
+  }).join("\n");
+  const at = m.index + m[0].length;
+  g.content = g.content.slice(0, at) + "\n" + lines + g.content.slice(at);
+  return missing;
+}
+
+function bracketIssues(map, changed) {
+  const out = [];
+  changed.forEach(function (p) {
+    const f = map.get(p);
+    if (!f || !/\.kt$/.test(p)) return;
+    const clean = strip(f.content);
+    [["{", "}"], ["(", ")"], ["[", "]"]].forEach(function (q) {
+      const a = clean.split(q[0]).length - 1;
+      const b = clean.split(q[1]).length - 1;
+      if (a !== b) out.push(p + ": عدد الأقواس " + q[0] + q[1] + " غير متوازن (" + a + " مقابل " + b + ")");
+    });
+  });
+  return out;
+}
+
+async function buildCustom(env, ex, parsed, name, prompt) {
+  const map = new Map();
+  ex.forEach(function (f) {
+    if (f && typeof f.path === "string" && f.path.indexOf("..") < 0) {
+      map.set(f.path, { path: f.path, content: String(f.content || "") });
+    }
+  });
+  const changed = new Set();
+  parsed.files.forEach(function (f) {
+    let p = f.path;
+    if (/\.kt$/.test(p) && !/^app\//.test(p)) p = kotlinPath({ path: p, content: f.content });
+    if (!/^app\//.test(p) || !/\.(kt|java|xml|kts|gradle|json|properties|pro|txt)$/.test(p)) return;
+    map.set(p, { path: p, content: f.content });
+    changed.add(p);
+  });
+  const gk0 = map.get("app/build.gradle.kts") || map.get("app/build.gradle");
+  const noM3 = !(gk0 && /material3/.test(gk0.content));
+  const declared = new Set();
+  map.forEach(function (f) {
+    if (/\.kt$/.test(f.path)) collectDeclared(f.content, declared);
+  });
+  const report = { imports: 0 };
+  changed.forEach(function (p) {
+    const f = map.get(p);
+    if (/\.kt$/.test(p)) {
+      const r = fixImports(f.content, declared, { noM3: noM3 });
+      f.content = r.src;
+      report.imports += r.added;
+    }
+  });
+  let issues = bracketIssues(map, changed);
+  let repairs = 0;
+  if (issues.length) {
+    try {
+      let ctx = "PROBLEMS TO FIX:\n- " + issues.slice(0, 8).join("\n- ") + "\n\nCURRENT FILES:\n";
+      let total = 0;
+      changed.forEach(function (p) {
+        const f = map.get(p);
+        if (!f || total > 20000) return;
+        total += f.content.length;
+        ctx += "=== FILE: " + p + " ===\n" + f.content + "\n=== END ===\n";
+      });
+      const r = await chatFailover(env, [
+        { role: "system", content: PACKAGER_PROMPT_CUSTOM + " You are now FIXING the files below so they compile. Output only the files you changed, with complete content." },
+        { role: "user", content: ctx }
+      ]);
+      splitBlocks(r.content).files.forEach(function (f) {
+        if (changed.has(f.path)) map.set(f.path, { path: f.path, content: f.content });
+      });
+      issues = bracketIssues(map, changed);
+      repairs++;
+    } catch (e) {}
+  }
+  let depsAdded = [];
+  const gk = map.get("app/build.gradle.kts") || map.get("app/build.gradle");
+  if (gk) {
+    const kt = Array.from(changed).filter(function (p) { return /\.kt$/.test(p); }).map(function (p) { return map.get(p); });
+    depsAdded = addDeps(gk, depsFor(kt).filter(function (d) { return d.split(":").length >= 3; }));
+  }
+  const have = new Set(Array.from(map.keys()));
+  const hasWf = Array.from(have).some(function (p) { return p.indexOf(".github/workflows/") === 0; });
+  scaffold(name).forEach(function (f) {
+    if (f.path.indexOf(".github/workflows/") === 0) {
+      if (hasWf) return;
+    } else {
+      const base = f.path.replace(/\.kts$/, "");
+      if (have.has(f.path) || have.has(base) || have.has(base + ".kts")) return;
+    }
+    map.set(f.path, f);
+  });
+  const files = Array.from(map.values());
+  const notes = parsed.notes ? parsed.notes + "\n\n" : "";
+  const list = Array.from(changed).map(function (p) { return "- " + p; }).join("\n");
+  let q = "";
+  if (report.imports) q += "\n🛠️ أُضيف " + report.imports + " استيراد ناقص تلقائياً.";
+  if (depsAdded.length) q += "\n📚 أُضيفت مكتبات إلى build.gradle: " + depsAdded.join("، ");
+  if (repairs) q += "\n🤖 أُجريت مراجعة بالذكاء الصنعي لإصلاح الأقواس.";
+  if (issues.length) q += "\n⚠️ ملاحظات متبقية:\n- " + issues.slice(0, 3).join("\n- ");
+  const summary = notes + "✏️ الملفات المعدّلة أو الجديدة (" + changed.size + "):\n" + list + q +
+    "\n\nالمشروع كاملاً (" + files.length + " ملف) جاهز: «حفظ المشروع ZIP» أو «🚀 ابنِ على GitHub».\n" +
+    "تنبيه: الملفات الثنائية (صور وخطوط) لا تُنقل. إن احتاجها مشروعك فانسخ الملفات المعدّلة فوق مشروعك الأصلي.";
+  return { name: name, files: files, summary: summary };
 }

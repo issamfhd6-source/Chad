@@ -60,7 +60,7 @@ function short(e) {
   return String(e && e.message ? e.message : e).slice(0, 90);
 }
 
-async function cfImage(env, prompt, errs) {
+async function cfImage(env, prompt, errs, seed) {
   if (!env.AI) {
     errs.push("cf: no AI binding");
     return null;
@@ -72,6 +72,7 @@ async function cfImage(env, prompt, errs) {
     try {
       const input = { prompt: String(prompt).slice(0, 1800) };
       if (m.indexOf("flux") >= 0) input.steps = 4;
+                if (seed) input.seed = seed;
       const r = await env.AI.run(m, input);
       let b64 = "";
       if (r && typeof r.image === "string" && r.image.length > 1000) {
@@ -196,3 +197,5 @@ export async function diagMedia(env, body) {
   const r = await runMedia(env, task, String((body && body.prompt) || "test"), body, errs);
   return { success: !!r, provider: r ? r.provider : null, size: r ? (r.b64 || "").length : 0, errors: errs };
 }
+
+export { cfImage };

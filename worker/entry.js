@@ -1,4 +1,5 @@
 import base from "./index.js";
+import { handleTool2 } from "./tools2.js";
 import { tryMedia, diagMedia } from "./mediagen.js";
 import { handleMaint } from "./maint.js";
 import { handleKeystore } from "./keystore.js";
@@ -131,7 +132,10 @@ if (u.pathname === "/api/providers") {
         } catch (e) {}
       }
 
-      let used = "";
+      if (body && ["image_analyze", "image_edit", "video_analyze", "video", "audio_stt"].indexOf(task) >= 0) {
+  return J(await handleTool2(env, task, body), 200);
+}
+let used = "";
       let forward = raw;
       if (body && MEDIA_TASKS.indexOf(task) >= 0 && body.prompt) {
         used = await compileMedia(env, task, String(body.prompt));

@@ -192,6 +192,7 @@ internal fun ccAttLoad(ctx: Context, uri: Uri): List<CcAttach> {
     val ext = name.substringAfterLast('.', "").lowercase()
     val mime = (ctx.contentResolver.getType(uri) ?: "").lowercase()
     return when {
+        ext == "zip" || mime == "application/zip" || mime == "application/x-zip-compressed" -> ccAttZip(ctx, uri, name)
         mime.startsWith("image/") ->
             listOf(CcAttach(name, "image", "image/jpeg", ccAttEncode(ccAttLoadImage(ctx, uri))))
         mime == "application/pdf" || ext == "pdf" -> ccAttPdf(ctx, uri, name)
@@ -239,4 +240,112 @@ internal fun ccAttPick(ctx: Context, uri: Uri, haveCount: Int, haveChars: Int, o
             }
         }
     }.start()
+}
+
+private val CC_ZIP_SKIP = Regex("(^|/)(build|\\.gradle|\\.git|\\.idea|node_modules|__MACOSX|\\.cxx|captures|\\.kotlin)/")
+private const val CC_ZIP_FILE_MAX = 80000
+private const val CC_ZIP_PROJECT_MAX = 230000
+
+private fun ccAttReadLimited(z: ZipInputStream, limit: Int): ByteArray {
+    val bos = ByteArrayOutputStream()
+    val buf = ByteArray(8192)
+    var n = 0
+    while (n < limit) {
+        val k = z.read(buf, 0, minOf(buf.size, limit - n))
+        if (k < 0) break
+        bos.write(buf, 0, k)
+        n += k
+    }
+    return bos.toByteArray()
+}
+
+private fun ccAttZip(ctx: Context, uri: Uri, name: String): List<CcAttach> {
+    val textExt = CC_TEXT_EXT + setOf("pro", "gitignore")
+    val all = ArrayList<Pair<String, String>>()
+    val tree = ArrayList<String>()
+    var bigSkipped = 0
+    ctx.contentResolver.openInputStream(uri)?.use { raw ->
+        ZipInputStream(raw.buffered()).use { z ->
+            var e = z.nextEntry
+            var seen = 0
+            while (e != null && seen < 4000) {
+                seen++
+                if (!e.isDirectory) {
+                    val path = e.name.replace('\\', '/').trimStart('/')
+                    if (!path.contains("..") && !CC_ZIP_SKIP.containsMatchIn(path)) {
+                        tree.add(path)
+                        val base = path.substringAfterLast('/')
+                        val ext = base.substringAfterLast('.', "").lowercase()
+                        if (ext in textExt) {
+                            val bytes = ccAttReadLimited(z, CC_ZIP_FILE_MAX + 1)
+                            if (bytes.size > CC_ZIP_FILE_MAX) bigSkipped++
+                            else all.add(Pair(path, String(bytes, Charsets.UTF_8)))
+                        }
+                    }
+                }
+                e = z.nextEntry
+            }
+        }
+    }
+    if (tree.isEmpty()) throw Exception("الأرشيف فارغ أو غير قابل للقراءة")
+    val isAndroid = tree.any {
+        val b = it.substringAfterLast('/')
+        b == "AndroidManifest.xml" || b == "build.gradle" || b == "build.gradle.kts" || b == "settings.gradle" || b == "settings.gradle.kts"
+    }
+    if (isAndroid) {
+        val appCfg = tree.firstOrNull {
+            it == "app/build.gradle" || it == "app/build.gradle.kts" || it.endsWith("/app/build.gradle") || it.endsWith("/app/build.gradle.kts")
+        }
+        val settings = tree.filter {
+            val b = it.substringAfterLast('/')
+            b == "settings.gradle" || b == "settings.gradle.kts"
+        }.minByOrNull { it.count { c -> c == '/' } }
+        val prefix = when {
+            appCfg != null -> appCfg.substringBefore("app/build.gradle")
+            settings != null && settings.contains('/') -> settings.substringBeforeLast('/') + "/"
+            else -> ""
+        }
+        val arr = JSONArray()
+        var total = 0
+        var dropped = 0
+        for ((p0, c) in all) {
+            if (prefix.isNotEmpty() && !p0.startsWith(prefix)) {
+                dropped++
+                continue
+            }
+            val p = p0.removePrefix(prefix)
+            if (total + c.length > CC_ZIP_PROJECT_MAX) {
+                dropped++
+                continue
+            }
+            total += c.length
+            arr.put(JSONObject().put("path", p).put("content", c))
+        }
+        if (arr.length() == 0) throw Exception("لم أجد ملفات مصدر قابلة للقراءة في المشروع")
+        val skipped = dropped + bigSkipped
+        val label = name + (if (skipped > 0) " — تخطّيتُ " + skipped + " ملفاً كبيراً أو زائداً" else "")
+        return listOf(CcAttach(label, "project", "application/json", arr.toString()))
+    }
+    if (all.isEmpty()) throw Exception("الأرشيف لا يحتوي ملفات نصية مدعومة")
+    val out = ArrayList<CcAttach>()
+    val sb = StringBuilder("محتويات الأرشيف «" + name + "» (" + tree.size + " ملف):\n")
+    tree.take(120).forEach { sb.append("- ").append(it).append('\n') }
+    var part = 1
+    fun flush() {
+        if (sb.isNotEmpty()) {
+            out.add(CcAttach(name + " (" + part + ")", "text", "text/plain", sb.toString().take(14000)))
+            part++
+            sb.setLength(0)
+        }
+    }
+    for ((p, c) in all) {
+        val block = "\n=== " + p + " ===\n" + c.take(6000)
+        if (sb.length + block.length > 13500) {
+            flush()
+            if (out.size >= 2) break
+        }
+        sb.append(block)
+    }
+    if (out.size < 2) flush()
+    return out.take(2)
 }

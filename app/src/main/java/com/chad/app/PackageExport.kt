@@ -22,7 +22,7 @@ import java.io.File
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
-internal fun ccPkgOf(j: JSONObject): String = j.optJSONArray("files")?.toString() ?: ""
+internal fun ccPkgOf(j: JSONObject): String = j.optJSONArray("files")?.let { if (it.length() > 0) it.toString() else "" } ?: ""
 
 internal fun ccExportZip(ctx: Context, filesJson: String) {
     try {
