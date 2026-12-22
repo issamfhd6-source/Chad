@@ -1,4 +1,4 @@
-name: Attachments + Maintenance Screen (setup-android-24)
+name: Attachments + Maintenance Center (setup-android-24)
 on: workflow_dispatch
 permissions:
   contents: write
@@ -48,24 +48,151 @@ jobs:
           cp worker/attach.js /tmp/attach.mjs
           node --check /tmp/attach.mjs && echo "syntax ok"
 
-      - name: Patch agents.js and providers.js
+      - name: Write worker/maint.js
+        run: |
+          cat > worker/maint.js <<'EOF_M'
+          import { providerStatus } from "./providers.js";
+
+          const GH = "https://api.github.com";
+          const FLOWS = {
+            build: "android-build.yml",
+            sign: "sign-chad.yml",
+            rescue: "setup-android-22.yml",
+            doctor: "setup-android-23.yml",
+            autofix: "auto-fix.yml",
+            quality: "quality-gate.yml"
+          };
+          const LABELS = {
+            build: "بناء التطبيق",
+            sign: "التوقيع الثابت",
+            rescue: "إنقاذ النشر",
+            doctor: "طبيب Gemini",
+            autofix: "الإصلاح التلقائي",
+            quality: "فحص الجودة"
+          };
+          const KEYS = ["APP_TOKEN", "GH_PUBLISH_TOKEN", "KEYSTORE_B64", "GEMINI_API_KEY", "OPENROUTER_API_KEY", "GROQ_API_KEY", "HF_API_KEY"];
+
+          function hdr(env) {
+            return {
+              Authorization: "Bearer " + env.GH_PUBLISH_TOKEN,
+              Accept: "application/vnd.github+json",
+              "User-Agent": "chad-brain",
+              "X-GitHub-Api-Version": "2022-11-28"
+            };
+          }
+
+          export async function handleMaint(body, env) {
+            const action = String((body && body.action) || "status");
+            if (action === "dispatch" && !FLOWS[String((body && body.workflow) || "")]) {
+              return { success: false, error: "هذا الإجراء غير مسموح" };
+            }
+            if (!env.GH_PUBLISH_TOKEN) {
+              return { success: false, error: "لم يُضبط توكن GitHub (GH_PUBLISH_TOKEN) على الخادم." };
+            }
+            const repo = env.GH_REPO || "Chad";
+            try {
+              const meR = await fetch(GH + "/user", { headers: hdr(env) });
+              if (!meR.ok) {
+                return { success: false, error: meR.status === 401 ? "توكن GitHub منتهٍ أو غير صالح. جدّد GH_PUBLISH_TOKEN من GitHub." : "خطأ GitHub " + meR.status };
+              }
+              const me = await meR.json();
+              const login = me.login;
+
+              if (action === "dispatch") {
+                const key = String(body.workflow);
+                const h = Object.assign({ "Content-Type": "application/json" }, hdr(env));
+                const r = await fetch(GH + "/repos/" + login + "/" + repo + "/actions/workflows/" + FLOWS[key] + "/dispatches", {
+                  method: "POST",
+                  headers: h,
+                  body: JSON.stringify({ ref: "main" })
+                });
+                if (r.status === 204) {
+                  return { success: true, message: "تم إطلاق «" + LABELS[key] + "». اضغط «فحص الحالة» بعد دقيقة." };
+                }
+                if (r.status === 404) return { success: false, error: "الملف " + FLOWS[key] + " غير موجود في المستودع." };
+                if (r.status === 422) return { success: false, error: "الملف " + FLOWS[key] + " لا يدعم التشغيل اليدوي." };
+                if (r.status === 403) return { success: false, error: "صلاحيات التوكن غير كافية (يلزم repo و workflow)." };
+                const t = await r.text();
+                return { success: false, error: "GitHub " + r.status + ": " + t.slice(0, 120) };
+              }
+
+              const exp = meR.headers.get("github-authentication-token-expiration");
+              let days = -1;
+              if (exp) {
+                const t = Date.parse(String(exp).replace(" UTC", "Z").replace(" ", "T"));
+                if (!isNaN(t)) days = Math.ceil((t - Date.now()) / 86400000);
+              }
+              let runs = [];
+              try {
+                const rr = await fetch(GH + "/repos/" + login + "/" + repo + "/actions/runs?per_page=8", { headers: hdr(env) });
+                if (rr.ok) {
+                  const j = await rr.json();
+                  runs = (j.workflow_runs || []).map(function (x) {
+                    return { name: x.name, status: x.status, conclusion: x.conclusion, at: x.created_at, url: x.html_url };
+                  });
+                }
+              } catch (e) {}
+              const keys = {};
+              KEYS.forEach(function (k) {
+                keys[k] = !!(env[k] && env[k] !== "none");
+              });
+              return {
+                success: true,
+                login: login,
+                repo: repo,
+                tokenDaysLeft: days,
+                keys: keys,
+                models: { gemini: env.GEMINI_MODEL || "", gemini2: env.GEMINI_MODEL2 || "" },
+                providers: providerStatus(env),
+                runs: runs
+              };
+            } catch (e) {
+              return { success: false, error: String(e && e.message ? e.message : e) };
+            }
+          }
+          EOF_M
+          cp worker/maint.js /tmp/maint.mjs
+          node --check /tmp/maint.mjs && echo "syntax ok"
+
+      - name: Patch entry.js, agents.js and providers.js
         run: |
           python3 - <<'EOF_PY'
           import re
+
+          p = "worker/entry.js"
+          s = open(p, encoding="utf-8").read()
+          if "handleMaint" in s:
+              print("entry: already patched")
+          else:
+              a = 'import base from "./index.js";'
+              assert a in s, "import anchor not found in entry.js"
+              s = s.replace(a, a + '\nimport { handleMaint } from "./maint.js";', 1)
+              a = 'if (u.pathname === "/api/providers") {'
+              assert a in s, "route anchor not found in entry.js"
+              route = ('if (u.pathname === "/api/maint" && req.method === "POST") {\n'
+                       '  let mb = {};\n'
+                       '  try { mb = await req.json(); } catch (e) {}\n'
+                       '  const mr = await handleMaint(mb, env);\n'
+                       '  return J(mr, 200);\n'
+                       '}\n')
+              s = s.replace(a, route + a, 1)
+              open(p, "w", encoding="utf-8").write(s)
+              print("entry: patched")
+
           p = "worker/agents.js"
           s = open(p, encoding="utf-8").read()
           if "attach.js" in s:
               print("agents: already patched")
           else:
-              s = 'import { buildUserContent } from "./attach.js";\n' + s
-              s, n = re.subn(
-                  r'messages\.push\(\{ role: "user", content: ctxTxt[^\n]*\n',
-                  lambda m: 'messages.push({ role: "user", content: buildUserContent(ctxTxt ? ctxTxt + "\\n\\nREQUEST:\\n" + prompt : prompt, body.attachments) });\n',
-                  s, count=1)
-              assert n == 1, "user message line not found in agents.js (run setup-android-19 first)"
+              m = re.search(r'messages\.push\(\{\s*role:\s*"user",\s*content:\s*(.+?)\s*\}\);', s, re.S)
+              assert m, "user message line not found in agents.js"
+              print("user message expression:", m.group(1)[:90].replace("\n", " "))
+              new = 'messages.push({ role: "user", content: buildUserContent(' + m.group(1) + ', body.attachments) });'
+              s = s[:m.start()] + new + s[m.end():]
               a = "const r = await chatFailover(env, messages);"
               assert a in s, "callLLM anchor not found"
               s = s.replace(a, "const r = await chatFailover(env, messages, { vision: messages.some(function (m) { return Array.isArray(m.content); }) });", 1)
+              s = 'import { buildUserContent } from "./attach.js";\n' + s
               open(p, "w", encoding="utf-8").write(s)
               print("agents: patched")
 
@@ -79,7 +206,7 @@ jobs:
               pick = ('function pick(env, opts) {\n'
                       '  const all = candidates(env);\n'
                       '  if (!opts || !opts.vision) return all;\n'
-                      '  const v = all.filter(function (c) { return /^(gemini:|cf:llama-4|pollinations)/.test(c.id); });\n'
+                      '  const v = all.filter(function (c) { return /^(gemini:|cf:llama-4)/.test(c.id); });\n'
                       '  return v.length ? v : all;\n'
                       '}\n\n')
               s = s.replace(a, pick + a, 1)
@@ -89,19 +216,20 @@ jobs:
               open(p, "w", encoding="utf-8").write(s)
               print("providers: patched")
           EOF_PY
-          for f in worker/agents.js worker/providers.js; do
+          for f in worker/entry.js worker/agents.js worker/providers.js; do
             b=$(basename "$f" .js)
             cp "$f" "/tmp/$b.mjs"
             node --check "/tmp/$b.mjs" && echo "syntax ok: $f"
           done
 
-      - name: Offline test of attachments logic
+      - name: Offline tests (before deploying)
         run: |
           rm -rf /tmp/wt && mkdir -p /tmp/wt
-          cp worker/attach.js /tmp/wt/
+          cp worker/*.js /tmp/wt/
           echo '{"type":"module"}' > /tmp/wt/package.json
           cat > /tmp/wt/t.mjs <<'EOF_T'
           import { buildUserContent } from "./attach.js";
+          import { handleMaint } from "./maint.js";
           const none = buildUserContent("hello", undefined);
           if (none !== "hello") { console.error("FAIL: no attachments should return text"); process.exit(1); }
           const txt = buildUserContent("sum", [{ name: "a.txt", kind: "text", mime: "text/plain", data: "FILE BODY" }]);
@@ -114,6 +242,10 @@ jobs:
             console.error("FAIL: image attach");
             process.exit(1);
           }
+          const bad = await handleMaint({ action: "dispatch", workflow: "evil.yml" }, { GH_PUBLISH_TOKEN: "x" });
+          if (bad.success !== false || String(bad.error).indexOf("غير مسموح") < 0) { console.error("FAIL: whitelist"); process.exit(1); }
+          const nokey = await handleMaint({ action: "status" }, {});
+          if (nokey.success !== false) { console.error("FAIL: token check"); process.exit(1); }
           console.log("TEST OK");
           EOF_T
           node /tmp/wt/t.mjs
@@ -371,7 +503,9 @@ jobs:
           package com.chad.app
 
           import android.content.Context
+          import androidx.compose.foundation.layout.Arrangement
           import androidx.compose.foundation.layout.Column
+          import androidx.compose.foundation.layout.Row
           import androidx.compose.foundation.layout.Spacer
           import androidx.compose.foundation.layout.fillMaxWidth
           import androidx.compose.foundation.layout.height
@@ -400,58 +534,124 @@ jobs:
           import java.net.URL
 
           private val CC_MAINT_NOTES = """
-          🔧 أهم قواعد الصيانة
+          🔧 قواعد الصيانة
 
-          • لا تُعِد تشغيل setup-android من 1 إلى 19: تكتب ملفات قديمة فوق الجديدة. الآمن إعادة تشغيل 22 و23 فقط.
-          • إذا ظهرت «المسار غير موجود»: شغّل Rescue Worker Deploy (setup-android-22) ثم Gemini Doctor (setup-android-23).
-          • عند انسحاب موديل أو تغيّره: شغّل Gemini Doctor (setup-android-23)، يختار الأنسب لمفتاحك تلقائياً.
-          • أخطاء 503 و429 من Gemini عادية: الخادم ينتقل تلقائياً للمزود التالي.
-          • GH_PUBLISH_TOKEN ينتهي بعد 30 إلى 90 يوماً: جدّده من إعدادات GitHub وحدّث الـ Secret بنفس الاسم.
-          • إن تسرّب APP_TOKEN: غيّره في GitHub Secrets، شغّل setup-android-14، وأدخله من ⋮ ثم مفتاح الوصول.
-          • التوقيع الثابت: ثبّت CHAD-signed مرة واحدة بعد حذف النسخة القديمة، وبعدها تُثبَّت التحديثات فوقها مباشرة.
-          • المستودعات chad-app-* تتراكم في حسابك: احذف غير المهم من إعدادات كل مستودع.
-          • الإصلاح التلقائي يتوقف بعد 3 محاولات: بعدها تدخّل يدوي.
-          • المرفقات: الصور وPDF (أول صفحتين) تُرسل كصور مصغّرة، والنصوص وDOCX وXLSX وPPTX كنص. الصوت والفيديو من شاشة الأدوات.
-          • خطأ الحصة: مفتاح Gemini المجاني محدود بالدقيقة واليوم. إن تكرر انتظر، أو أضف مفتاح OpenRouter أو Groq.
-          • نقطة دخول الخادم هي worker/entry.js (wrangler.toml، سطر main). لا تُعِد تفعيل workflow النشر القديم في .github/disabled.
+          • الأزرار أعلاه تشغّل workflows آمنة على GitHub. بعد أي إطلاق اضغط «فحص الحالة» بعد دقيقة لترى النتيجة.
+          • «المسار غير موجود» أو أخطاء 404: اضغط «إنقاذ النشر» ثم «طبيب Gemini».
+          • موديل Gemini انسحب أو تغيّر: اضغط «طبيب Gemini»، يختار الأنسب لمفتاحك تلقائياً.
+          • 503 و429 من Gemini عادية ومؤقتة: الخادم ينتقل تلقائياً للمزود التالي.
+          • توكن النشر (GH_PUBLISH_TOKEN) ينتهي: يظهر عدد الأيام في «فحص الحالة». عند اقترابه جدّده من إعدادات GitHub ثم حدّث الـ Secret بنفس الاسم.
+          • تسرّب مفتاح الوصول: غيّر APP_TOKEN في GitHub Secrets، شغّل setup-android-14 مرة واحدة، ثم أدخل المفتاح الجديد في الإعدادات أعلاه.
+          • التوقيع الثابت: ثبّت نسخة CHAD-signed مرة واحدة بعد حذف القديمة، وبعدها تُثبَّت التحديثات فوقها مباشرة.
+          • لا تُعِد تشغيل ملفات setup-android القديمة من 1 إلى 19: تكتب ملفات قديمة فوق الجديدة.
+          • المستودعات chad-app-* تتراكم في حسابك: احذف غير المهم من إعدادات كل مستودع على GitHub.
+          • الإصلاح التلقائي يتوقف بعد 3 محاولات متتالية: بعدها تدخّل يدوي.
+          • المرفقات: الصور وPDF (أول صفحتين) تُرسل كصور مصغّرة، والنصوص وDOCX وXLSX وPPTX كنص. الصوت والفيديو من «الأدوات».
+          • حصة Gemini المجانية محدودة بالدقيقة وباليوم: إن تكرر الخطأ انتظر قليلاً، أو أضف مفتاح OpenRouter أو Groq.
+          • نقطة دخول الخادم worker/entry.js. لا تُعِد تفعيل workflow النشر القديم الموجود في .github/disabled.
           """.trimIndent()
 
-          private fun ccMaintProviders(ctx: Context): String {
+          private fun ccMaintBase(ctx: Context): String {
+              val prefs = ctx.getSharedPreferences("chad_prefs", Context.MODE_PRIVATE)
+              return prefs.getString("worker_url", DEFAULT_WORKER_URL).orEmpty().trim()
+                  .trimEnd('/').replace(Regex("/api/.*$"), "")
+          }
+
+          private fun ccMaintCall(ctx: Context, body: JSONObject): JSONObject {
               return try {
-                  val prefs = ctx.getSharedPreferences("chad_prefs", Context.MODE_PRIVATE)
-                  val base = prefs.getString("worker_url", DEFAULT_WORKER_URL).orEmpty().trim()
-                      .trimEnd('/').replace(Regex("/api/.*$"), "")
-                  val c = URL(base + "/api/providers").openConnection() as HttpURLConnection
+                  val c = URL(ccMaintBase(ctx) + "/api/maint").openConnection() as HttpURLConnection
+                  c.requestMethod = "POST"
                   c.setRequestProperty("Connection", "close")
                   c.setRequestProperty("X-CHAD-Key", CcAuth.key)
+                  c.setRequestProperty("Content-Type", "application/json; charset=utf-8")
                   c.connectTimeout = 15000
-                  c.readTimeout = 20000
+                  c.readTimeout = 40000
+                  c.doOutput = true
+                  c.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
                   val code = c.responseCode
                   val stream = if (code in 200..299) c.inputStream else c.errorStream
                   val txt = stream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-                  if (code !in 200..299) {
-                      "فشل (" + code + "): " + txt.take(120)
-                  } else {
-                      val arr = JSONObject(txt).optJSONArray("providers")
-                      if (arr == null) {
-                          "لا توجد بيانات"
-                      } else {
-                          val sb = StringBuilder()
-                          for (i in 0 until arr.length()) {
-                              val p = arr.getJSONObject(i)
-                              val ok = p.optString("status") == "جاهز"
-                              sb.append(if (ok) "🟢 " else "🟠 ").append(p.optString("id"))
-                              if (!ok) {
-                                  sb.append(" — ").append(p.optString("reason")).append(" (").append(p.optInt("minutes")).append(" د)")
-                              }
-                              sb.append('\n')
-                          }
-                          sb.toString().trim()
-                      }
+                  try {
+                      JSONObject(txt)
+                  } catch (e: Exception) {
+                      JSONObject().put("success", false).put("error", "HTTP " + code + ": " + txt.take(120))
                   }
               } catch (e: Exception) {
-                  "تعذر الاتصال: " + e.message
+                  JSONObject().put("success", false).put("error", "تعذر الاتصال: " + e.message)
               }
+          }
+
+          private fun ccMaintHealth(url: String): String {
+              return try {
+                  val base = url.trim().trimEnd('/').replace(Regex("/api/.*$"), "")
+                  val c = URL(base + "/api/health").openConnection() as HttpURLConnection
+                  c.setRequestProperty("Connection", "close")
+                  c.connectTimeout = 15000
+                  c.readTimeout = 15000
+                  val code = c.responseCode
+                  val stream = if (code in 200..299) c.inputStream else c.errorStream
+                  val txt = stream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                  if (code in 200..299) {
+                      val j = JSONObject(txt)
+                      "✅ الخادم يعمل: " + j.optString("service") + " v" + j.optString("version")
+                  } else {
+                      "❌ HTTP " + code
+                  }
+              } catch (e: Exception) {
+                  "❌ تعذر الاتصال: " + e.message
+              }
+          }
+
+          private fun ccMaintFmt(j: JSONObject): String {
+              if (!j.optBoolean("success")) return "❌ " + j.optString("error", "فشل")
+              val sb = StringBuilder()
+              sb.append("👤 حساب GitHub: ").append(j.optString("login")).append("\n")
+              val d = j.optInt("tokenDaysLeft", -1)
+              if (d >= 0) {
+                  sb.append(if (d < 10) "⚠️ " else "🔑 ").append("توكن النشر ينتهي بعد ").append(d).append(" يوم\n")
+              } else {
+                  sb.append("🔑 توكن النشر: بدون تاريخ انتهاء\n")
+              }
+              val keys = j.optJSONObject("keys")
+              if (keys != null) {
+                  sb.append("\n🗝️ الأسرار على الخادم:\n")
+                  val iter = keys.keys()
+                  while (iter.hasNext()) {
+                      val k = iter.next()
+                      sb.append(if (keys.optBoolean(k)) "✅ " else "⬜ ").append(k).append("\n")
+                  }
+              }
+              val models = j.optJSONObject("models")
+              if (models != null && models.optString("gemini").isNotEmpty()) {
+                  sb.append("\n🤖 موديل Gemini: ").append(models.optString("gemini"))
+                  if (models.optString("gemini2").isNotEmpty()) sb.append(" / ").append(models.optString("gemini2"))
+                  sb.append("\n")
+              }
+              val provs = j.optJSONArray("providers")
+              if (provs != null) {
+                  sb.append("\n📡 المزودون:\n")
+                  for (i in 0 until provs.length()) {
+                      val p = provs.getJSONObject(i)
+                      val ok = p.optString("status") == "جاهز"
+                      sb.append(if (ok) "🟢 " else "🟠 ").append(p.optString("id"))
+                      if (!ok) sb.append(" — ").append(p.optString("reason")).append(" (").append(p.optInt("minutes")).append(" د)")
+                      sb.append("\n")
+                  }
+              }
+              val runs = j.optJSONArray("runs")
+              if (runs != null) {
+                  sb.append("\n🏗️ آخر التشغيلات على GitHub:\n")
+                  for (i in 0 until runs.length()) {
+                      val r = runs.getJSONObject(i)
+                      val st = r.optString("status")
+                      val cn = r.optString("conclusion")
+                      val em = if (st != "completed") "⏳" else if (cn == "success") "✅" else if (cn == "failure") "❌" else "⚪"
+                      val at = r.optString("at")
+                      val t = if (at.length >= 16) at.substring(5, 16).replace('T', ' ') else at
+                      sb.append(em).append(" ").append(r.optString("name")).append("  ").append(t).append("\n")
+                  }
+              }
+              return sb.toString().trim()
           }
 
           @Composable
@@ -459,32 +659,94 @@ jobs:
               val ctx = LocalContext.current
               val prefs = remember { ctx.getSharedPreferences("chad_prefs", Context.MODE_PRIVATE) }
               var mine by remember { mutableStateOf(prefs.getString("maint_notes", "").orEmpty()) }
-              var status by remember { mutableStateOf("") }
-              var checking by remember { mutableStateOf(false) }
+              var urlField by remember { mutableStateOf(prefs.getString("worker_url", DEFAULT_WORKER_URL).orEmpty()) }
+              var keyField by remember { mutableStateOf(CcAuth.key) }
+              var out by remember { mutableStateOf("") }
+              var busy by remember { mutableStateOf(false) }
               val scope = rememberCoroutineScope()
+
+              fun finish() {
+                  prefs.edit().putString("maint_notes", mine).apply()
+                  onClose()
+              }
+
+              fun run(label: String, work: () -> String) {
+                  if (busy) return
+                  busy = true
+                  out = "⏳ " + label + "..."
+                  scope.launch {
+                      val r = withContext(Dispatchers.IO) { work() }
+                      out = r
+                      busy = false
+                  }
+              }
+
+              val actions = listOf(
+                  "🏗️ بناء التطبيق" to "build",
+                  "✍️ توقيع ثابت" to "sign",
+                  "🚑 إنقاذ النشر" to "rescue",
+                  "🩺 طبيب Gemini" to "doctor",
+                  "🔧 إصلاح تلقائي" to "autofix",
+                  "🔍 فحص الجودة" to "quality"
+              )
+
               AlertDialog(
-                  onDismissRequest = {
-                      prefs.edit().putString("maint_notes", mine).apply()
-                      onClose()
-                  },
-                  title = { Text("🛠️ الصيانة والملاحظات") },
+                  onDismissRequest = { finish() },
+                  title = { Text("🛠️ مركز الصيانة") },
                   text = {
-                      Column(modifier = Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState())) {
-                          Text(CC_MAINT_NOTES, fontSize = 13.sp)
-                          Spacer(modifier = Modifier.height(12.dp))
-                          TextButton(onClick = {
-                              if (!checking) {
-                                  checking = true
-                                  status = "⏳ جاري الفحص..."
-                                  scope.launch {
-                                      status = withContext(Dispatchers.IO) { ccMaintProviders(ctx) }
-                                      checking = false
+                      Column(modifier = Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState())) {
+                          Text("⚙️ إعدادات الاتصال", fontSize = 14.sp)
+                          OutlinedTextField(
+                              value = urlField,
+                              onValueChange = { urlField = it },
+                              modifier = Modifier.fillMaxWidth(),
+                              singleLine = true,
+                              label = { Text("رابط الخادم") }
+                          )
+                          OutlinedTextField(
+                              value = keyField,
+                              onValueChange = { keyField = it },
+                              modifier = Modifier.fillMaxWidth(),
+                              singleLine = true,
+                              label = { Text("مفتاح الوصول") }
+                          )
+                          Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                              TextButton(onClick = {
+                                  prefs.edit().putString("worker_url", urlField.trim()).apply()
+                                  ccSaveKey(ctx, keyField.trim())
+                                  out = "✅ تم حفظ الإعدادات"
+                              }) { Text("حفظ", fontSize = 13.sp) }
+                              TextButton(onClick = {
+                                  val u = urlField
+                                  run("اختبار الاتصال") { ccMaintHealth(u) }
+                              }) { Text("اختبار الاتصال", fontSize = 13.sp) }
+                              TextButton(onClick = {
+                                  run("فحص الحالة") { ccMaintFmt(ccMaintCall(ctx, JSONObject().put("action", "status"))) }
+                              }) { Text("فحص الحالة", fontSize = 13.sp) }
+                          }
+                          Spacer(modifier = Modifier.height(8.dp))
+                          Text("🚀 إجراءات الصيانة", fontSize = 14.sp)
+                          actions.chunked(2).forEach { pair ->
+                              Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                  pair.forEach { item ->
+                                      TextButton(onClick = {
+                                          val wf = item.second
+                                          run("إطلاق") {
+                                              val j = ccMaintCall(ctx, JSONObject().put("action", "dispatch").put("workflow", wf))
+                                              if (j.optBoolean("success")) "✅ " + j.optString("message") else "❌ " + j.optString("error")
+                                          }
+                                      }) { Text(item.first, fontSize = 12.sp) }
                                   }
                               }
-                          }) { Text("فحص حالة المزودين الآن") }
-                          if (status.isNotEmpty()) Text(status, fontSize = 12.sp)
+                          }
+                          if (out.isNotEmpty()) {
+                              Spacer(modifier = Modifier.height(8.dp))
+                              Text(out, fontSize = 12.sp)
+                          }
+                          Spacer(modifier = Modifier.height(14.dp))
+                          Text(CC_MAINT_NOTES, fontSize = 13.sp)
                           Spacer(modifier = Modifier.height(12.dp))
-                          Text("ملاحظاتي الخاصة:", fontSize = 13.sp)
+                          Text("📝 ملاحظاتي الخاصة:", fontSize = 13.sp)
                           OutlinedTextField(
                               value = mine,
                               onValueChange = { mine = it },
@@ -494,10 +756,7 @@ jobs:
                       }
                   },
                   confirmButton = {
-                      TextButton(onClick = {
-                          prefs.edit().putString("maint_notes", mine).apply()
-                          onClose()
-                      }) { Text("حفظ وإغلاق") }
+                      TextButton(onClick = { finish() }) { Text("حفظ وإغلاق") }
                   }
               )
           }
@@ -593,7 +852,7 @@ jobs:
                   "              if (maintDialog) { CcMaintenanceDialog { maintDialog = false } }")
 
               rep('DropdownMenuItem(text = { Text("مفتاح الوصول") }',
-                  'DropdownMenuItem(text = { Text("🛠️ الصيانة والملاحظات") }, onClick = { menu = false; maintDialog = true })\n'
+                  'DropdownMenuItem(text = { Text("🛠️ مركز الصيانة") }, onClick = { menu = false; maintDialog = true })\n'
                   '                              DropdownMenuItem(text = { Text("مفتاح الوصول") }')
 
               open(p, "w", encoding="utf-8").write(s)
@@ -606,7 +865,7 @@ jobs:
           git config user.name "chad-bot"
           git config user.email "bot@users.noreply.github.com"
           git add worker app
-          git commit -m "Attachments button and maintenance screen" || echo "nothing to commit"
+          git commit -m "Attachments button and maintenance center" || echo "nothing to commit"
           git pull --rebase --autostash origin main
           git push origin HEAD:main
 
@@ -628,6 +887,12 @@ jobs:
         run: |
           U=https://chad-brain.issamfhd6.workers.dev
           sleep 15
+          echo "== maintenance status"
+          curl -s -m 60 -X POST $U/api/maint -H "Content-Type: application/json" -H "X-CHAD-Key: $APP_TOKEN" -d '{"action":"status"}' -o /tmp/m.json || true
+          jq -r '"success=\(.success) login=\(.login) tokenDaysLeft=\(.tokenDaysLeft) runs=\((.runs // []) | length)"' /tmp/m.json || head -c 300 /tmp/m.json
+          jq -r '"keys: \(.keys | to_entries | map("\(.key)=\(.value)") | join(", "))"' /tmp/m.json || true
+          echo "== dispatch whitelist (must be rejected)"
+          curl -s -m 30 -X POST $U/api/maint -H "Content-Type: application/json" -H "X-CHAD-Key: $APP_TOKEN" -d '{"action":"dispatch","workflow":"evil"}' | jq -r '.error' || true
           echo "== text attachment"
           jq -n --arg t "Project notes: the login screen must support fingerprint. Deadline is Friday." \
             '{agent:"ANDROID_ARCHITECT", prompt:"لخّص الملف المرفق بسطر واحد", attachments:[{name:"notes.txt", kind:"text", mime:"text/plain", data:$t}]}' > /tmp/a1.json
@@ -656,3 +921,20 @@ jobs:
           A=$(curl -s -o /dev/null -w "%{http_code}" -H "X-CHAD-Key: $APP_TOKEN" $U/api/agent)
           K=$(curl -s -o /dev/null -w "%{http_code}" $U/api/keystore)
           echo "/api/agent = $A (expect 200), /api/keystore = $K (expect 403)"
+
+      - name: Inspect for the tools merge (info only, send me a screenshot)
+        continue-on-error: true
+        run: |
+          echo "== feature check"
+          if [ -f worker/memory.js ]; then echo "memory.js: yes"; else echo "memory.js: MISSING (project memory not installed)"; fi
+          if grep -q streamJson worker/entry.js; then echo "keep-alive stream: yes"; else echo "keep-alive stream: MISSING"; fi
+          if grep -q CcProject app/src/main/java/com/chad/app/ChatActivity.kt; then echo "chat project memory: yes"; else echo "chat project memory: MISSING"; fi
+          echo
+          echo "== Helpers.kt and VideoEncoder.kt functions"
+          grep -nE "^\s*(internal |private |public )?(suspend )?fun " app/src/main/java/com/chad/app/Helpers.kt app/src/main/java/com/chad/app/VideoEncoder.kt | cut -c1-190 || true
+          echo
+          echo "== TaskMode"
+          grep -n "enum class TaskMode" -A 12 app/src/main/java/com/chad/app/MainActivity.kt | cut -c1-120 || true
+          echo
+          echo "== worker response fields"
+          grep -noE "(imageUrl|audioBase64|audioMime|frames|fps|secondsPerFrame|editPrompt)" worker/image.js worker/audio.js worker/video.js | sort -u | head -n 30 || true
