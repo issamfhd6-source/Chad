@@ -108,12 +108,19 @@ export function candidates(env) {
   return ext.concat(cfl, poll);
 }
 
+function pick(env, opts) {
+  const all = candidates(env);
+  if (!opts || !opts.vision) return all;
+  const v = all.filter(function (c) { return /^(gemini:|cf:llama-4)/.test(c.id); });
+  return v.length ? v : all;
+}
+
 export async function chatFailover(env, messages, opts) {
   const maxTokens = (opts && opts.maxTokens) || 4500;
   const tried = [];
   const notices = [];
   for (let pass = 0; pass < 2; pass++) {
-    for (const c of candidates(env)) {
+    for (const c of pick(env, opts)) {
       const d = DEAD.get(c.id);
       const hard = d && (d.kind === "paid" || d.kind === "auth" || d.kind === "gone");
       if (d && d.until > Date.now() && (pass === 0 || hard)) {

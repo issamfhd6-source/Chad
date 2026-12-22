@@ -1,3 +1,4 @@
+import { buildUserContent } from "./attach.js";
 import { PACKAGER_PROMPT_V2, buildQualityPackage } from "./quality.js";
 import { chatFailover } from "./providers.js";
 import { PACKAGER_PROMPT, buildPackage } from "./packager.js";
@@ -72,7 +73,7 @@ async function viaPollinations(messages) {
 }
 
 async function callLLM(env, messages) {
-  const r = await chatFailover(env, messages);
+  const r = await chatFailover(env, messages, { vision: messages.some(function (m) { return Array.isArray(m.content); }) });
   return { provider: r.provider, content: r.content, notice: r.notice, tried: r.tried };
 }
 
@@ -87,7 +88,7 @@ export async function handleAgent(body, env) {
     if (m && (m.role === "user" || m.role === "assistant") && m.content)
       messages.push({ role: m.role, content: String(m.content).slice(0, 4000) });
   }
-  messages.push({ role: "user", content: prompt });
+  messages.push({ role: "user", content: buildUserContent(prompt, body.attachments) });
   try {
     const out = await callLLM(env, messages);
     if (agent === "PACKAGER_AGENT") {

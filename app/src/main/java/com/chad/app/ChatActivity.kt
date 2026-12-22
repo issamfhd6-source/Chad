@@ -6,6 +6,8 @@ import android.content.SharedPreferences
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -138,6 +140,7 @@ private fun ccCallOnce(base: String, prompt: String, agent: String, history: Lis
         val arr = JSONArray()
         history.forEach { arr.put(JSONObject().put("role", it.first).put("content", it.second)) }
         val body = JSONObject().put("prompt", prompt).put("agent", agent).put("history", arr)
+                  if (CcAtt.pending.isNotEmpty()) body.put("attachments", ccAttJson(CcAtt.pending))
         val c = URL("$root/api/agent").openConnection() as HttpURLConnection
         c.requestMethod = "POST"
         c.setRequestProperty("Connection", "close")
@@ -307,6 +310,8 @@ LaunchedEffect(busy) {
     var menu by remember { mutableStateOf(false) }
 
 var keyDialog by remember { mutableStateOf(false) }
+              var maintDialog by remember { mutableStateOf(false) }
+              if (maintDialog) { CcMaintenanceDialog { maintDialog = false } }
 if (keyDialog) {
     var tmp by remember { mutableStateOf(CcAuth.key) }
     AlertDialog(
@@ -331,6 +336,12 @@ if (keyDialog) {
 
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
+              val attachments = remember { mutableStateListOf<CcAttach>() }
+              val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+                  if (uri != null) {
+                      ccAttPick(ctx, uri, attachments.size, attachments.sumOf { it.data.length }) { list -> attachments.addAll(list) }
+                  }
+              }
 
     LaunchedEffect(msgs.size, busy) {
         val count = 1 + msgs.size + (if (busy) 1 else 0)
@@ -338,21 +349,24 @@ if (keyDialog) {
     }
 
     fun send() {
-        val text = input.trim()
-        if (text.isEmpty() || busy) return
+        val text = input.trim().ifEmpty { if (attachments.isNotEmpty()) "حلّل المرفقات وأخبرني بأهم ما فيها" else "" }
+        if ((text.isEmpty() && attachments.isEmpty()) || busy) return
         val url = prefs.getString("worker_url", "").orEmpty().trim()
         if (url.isEmpty()) {
             msgs.add(CcMsg("assistant", "احفظ رابط الخادم أولاً من شاشة الأدوات.", "خطأ"))
             return
         }
         val history = msgs.filter { it.meta != "خطأ" }.takeLast(10).map { it.role to it.text }
-        msgs.add(CcMsg("user", text))
+        msgs.add(CcMsg("user", (if (attachments.isNotEmpty()) attachments.joinToString("\n") { "📎 " + it.name } + "\n" else "") + text))
         input = ""
         busy = true
         val chosen = agent
+                  CcAtt.pending = attachments.toList()
+                  attachments.clear()
                   pendingVerb = ccIntentVerb(text, chosen)
         scope.launch {
             val res = withContext(Dispatchers.IO) { ccCall(url, text, chosen, history) }
+                      CcAtt.pending = emptyList()
             msgs.add(res)
             busy = false
             ccSave(prefs, msgs)
@@ -414,7 +428,8 @@ DropdownMenuItem(text = { Text("🔧 أصلح بناء آخر مشروع") }, on
         ccSave(prefs, msgs)
     }
 })
-DropdownMenuItem(text = { Text("مفتاح الوصول") }, onClick = { menu = false; keyDialog = true })
+DropdownMenuItem(text = { Text("🛠️ مركز الصيانة") }, onClick = { menu = false; maintDialog = true })
+                              DropdownMenuItem(text = { Text("مفتاح الوصول") }, onClick = { menu = false; keyDialog = true })
 DropdownMenuItem(
                         text = { Text("مسح المحادثة") },
                         onClick = {
@@ -501,7 +516,26 @@ DropdownMenuItem(
             }
         }
 
-        // شريط الإدخال
+        if (attachments.isNotEmpty()) {
+    Row(
+        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        attachments.toList().forEach { a ->
+            Text(
+                "📎 " + a.name.take(18) + "  ✕",
+                fontSize = 12.sp,
+                color = WaTeal,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(Color.White)
+                    .clickable { attachments.remove(a) }
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
+            )
+        }
+    }
+}
+// شريط الإدخال
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
             verticalAlignment = Alignment.Bottom
@@ -526,6 +560,15 @@ DropdownMenuItem(
                 )
             }
             Spacer(modifier = Modifier.width(6.dp))
+Box(
+    modifier = Modifier
+        .size(46.dp)
+        .clip(CircleShape)
+        .background(Color.White)
+        .clickable { picker.launch("*/*") },
+    contentAlignment = Alignment.Center
+) { Text("📎", fontSize = 20.sp) }
+Spacer(modifier = Modifier.width(6.dp))
             Box(
                 modifier = Modifier
                     .size(50.dp)
