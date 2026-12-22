@@ -28,6 +28,32 @@ const TEXT_SYS = {
 };
 const MEDIA_TASKS = ["image", "image_edit", "video"];
 
+function streamJson(ctx, work) {
+  const ts = new TransformStream();
+  const w = ts.writable.getWriter();
+  const enc = new TextEncoder();
+  ctx.waitUntil((async function () {
+    const t = setInterval(function () { w.write(enc.encode(" ")).catch(function () {}); }, 5000);
+    try {
+      await w.write(enc.encode(" "));
+      let res;
+      try {
+        res = await work();
+      } catch (e) {
+        res = { success: false, error: String(e && e.message ? e.message : e) };
+      }
+      await w.write(enc.encode(JSON.stringify(res)));
+    } catch (e) {
+    }
+    clearInterval(t);
+    try { await w.close(); } catch (e) {}
+  })());
+  return new Response(ts.readable, {
+    status: 200,
+    headers: Object.assign({ "Content-Type": "application/json; charset=utf-8" }, CORS)
+  });
+}
+
 export default {
   async fetch(req, env, ctx) {
     const u = new URL(req.url);
@@ -39,8 +65,7 @@ export default {
       if (req.method === "GET") return J({ success: true, agents: AGENT_NAMES });
       let body = {};
       try { body = await req.json(); } catch (e) {}
-      const res = await handleAgent(body, env);
-      return J(res, res.success ? 200 : 500);
+      return streamJson(ctx, function () { return handleAgent(body, env); });
     }
 
     if (u.pathname === "/api/fix" && req.method === "POST") {
@@ -52,14 +77,12 @@ export default {
 if (u.pathname === "/api/publish" && req.method === "POST") {
   let pb = {};
   try { pb = await req.json(); } catch (e) {}
-  const pr = await handlePublish(pb, env);
-  return J(pr, pr.success ? 200 : 500);
+  return streamJson(ctx, function () { return handlePublish(pb, env); });
 }
 if (u.pathname === "/api/repofix" && req.method === "POST") {
   let rb = {};
   try { rb = await req.json(); } catch (e) {}
-  const rr = await handleRepoFix(rb, env);
-  return J(rr, rr.success ? 200 : 500);
+  return streamJson(ctx, function () { return handleRepoFix(rb, env); });
 }
 if (u.pathname === "/api/apk" && req.method === "POST") {
   let ab = {};

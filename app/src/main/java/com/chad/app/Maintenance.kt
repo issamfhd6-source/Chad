@@ -34,6 +34,8 @@ import java.net.URL
 private val CC_MAINT_NOTES = """
 🔧 قواعد الصيانة
 
+• تحديث التطبيق نفسه: اضغط «🏗️ بناء التطبيق»، وبعد نحو 4 دقائق اضغط «⬆️ تحديث CHAD». يعمل فقط مع النسخة الموقّعة (CHAD-signed): ثبّتها يدوياً مرة واحدة بعد حذف القديمة.
+• لو ظهر «تعارض مع الحزمة» عند التحديث فالنسخة المثبتة موقّعة بمفتاح مختلف: احذفها ثم ثبّت CHAD-signed.
 • الأزرار أعلاه تشغّل workflows آمنة على GitHub. بعد أي إطلاق اضغط «فحص الحالة» بعد دقيقة لترى النتيجة.
 • «المسار غير موجود» أو أخطاء 404: اضغط «إنقاذ النشر» ثم «طبيب Gemini».
 • موديل Gemini انسحب أو تغيّر: اضغط «طبيب Gemini»، يختار الأنسب لمفتاحك تلقائياً.
@@ -223,7 +225,10 @@ internal fun CcMaintenanceDialog(onClose: () -> Unit) {
                     }) { Text("فحص الحالة", fontSize = 13.sp) }
                 }
                 Spacer(modifier = Modifier.height(8.dp))
-                Text("🚀 إجراءات الصيانة", fontSize = 14.sp)
+                TextButton(onClick = {
+    run("البحث عن نسخة موقّعة") { ccSelfUpdate(ctx) }
+}) { Text("⬆️ تحديث CHAD (نسخة موقّعة)", fontSize = 13.sp) }
+Text("🚀 إجراءات الصيانة", fontSize = 14.sp)
                 actions.chunked(2).forEach { pair ->
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         pair.forEach { item ->

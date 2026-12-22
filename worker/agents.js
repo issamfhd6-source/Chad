@@ -1,3 +1,4 @@
+import { projectContext } from "./memory.js";
 import { buildUserContent } from "./attach.js";
 import { PACKAGER_PROMPT_V2, buildQualityPackage } from "./quality.js";
 import { chatFailover } from "./providers.js";
@@ -88,7 +89,7 @@ export async function handleAgent(body, env) {
     if (m && (m.role === "user" || m.role === "assistant") && m.content)
       messages.push({ role: m.role, content: String(m.content).slice(0, 4000) });
   }
-  messages.push({ role: "user", content: buildUserContent(prompt, body.attachments) });
+  messages.push({ role: "user", content: buildUserContent((projectContext(body.project) ? projectContext(body.project) + "\n\nREQUEST:\n" + prompt : prompt), body.attachments) });
   try {
     const out = await callLLM(env, messages);
     if (agent === "PACKAGER_AGENT") {

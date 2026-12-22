@@ -90,7 +90,8 @@ private data class CcMsg(
     val text: String,
     val meta: String = "",
     val ts: Long = System.currentTimeMillis(),
-    val pkg: String = ""
+    val pkg: String = "",
+    val media: String = ""
 )
 
 private val CC_AGENTS = listOf(
@@ -99,7 +100,9 @@ private val CC_AGENTS = listOf(
     "MEDIA_AGENT" to "وسائط",
     "PACKAGER_AGENT" to "حزم",
     "DEPLOY_AGENT" to "نشر",
-    "QA_AGENT" to "جودة"
+    "QA_AGENT" to "جودة",
+    "TOOL_IMAGE" to "🎨 صورة",
+    "TOOL_TTS" to "🔊 صوت"
 )
 
 class ChatActivity : ComponentActivity() {
@@ -122,14 +125,14 @@ private fun ccLoad(p: SharedPreferences): List<CcMsg> = try {
     val a = JSONArray(p.getString("chat_history", "[]"))
     (0 until a.length()).map {
         val o = a.getJSONObject(it)
-        CcMsg(o.getString("r"), o.getString("t"), o.optString("m"), o.optLong("ts", 0L), o.optString("p"))
+        CcMsg(o.getString("r"), o.getString("t"), o.optString("m"), o.optLong("ts", 0L), o.optString("p"), o.optString("md"))
     }
 } catch (e: Exception) { emptyList() }
 
 private fun ccSave(p: SharedPreferences, list: List<CcMsg>) {
     val a = JSONArray()
     list.takeLast(40).forEach {
-        a.put(JSONObject().put("r", it.role).put("t", it.text).put("m", it.meta).put("ts", it.ts).put("p", it.pkg))
+        a.put(JSONObject().put("r", it.role).put("t", it.text).put("m", it.meta).put("ts", it.ts).put("p", it.pkg).put("md", it.media))
     }
     p.edit().putString("chat_history", a.toString()).apply()
 }
@@ -141,6 +144,9 @@ private fun ccCallOnce(base: String, prompt: String, agent: String, history: Lis
         history.forEach { arr.put(JSONObject().put("role", it.first).put("content", it.second)) }
         val body = JSONObject().put("prompt", prompt).put("agent", agent).put("history", arr)
                   if (CcAtt.pending.isNotEmpty()) body.put("attachments", ccAttJson(CcAtt.pending))
+                  if (CcProject.json.isNotEmpty()) {
+                      try { body.put("project", JSONArray(CcProject.json)) } catch (e: Exception) { }
+                  }
         val c = URL("$root/api/agent").openConnection() as HttpURLConnection
         c.requestMethod = "POST"
         c.setRequestProperty("Connection", "close")
@@ -244,7 +250,10 @@ private fun CcBubble(m: CcMsg) {
                     SelectionContainer { Text(part.trim(), fontSize = 15.sp, color = WaText) }
                 }
             }
-            if (m.pkg.isNotEmpty()) {
+            if (m.media.isNotEmpty()) {
+    CcMediaView(m.media)
+}
+if (m.pkg.isNotEmpty()) {
     val pkgCtx = LocalContext.current
 Text(
     "🚀 ابنِ على GitHub",
@@ -363,9 +372,18 @@ if (keyDialog) {
         val chosen = agent
                   CcAtt.pending = attachments.toList()
                   attachments.clear()
+                  val lastReset = msgs.indexOfLast { it.meta == "مشروع جديد" }
+                  CcProject.json = msgs.filterIndexed { i, m -> i > lastReset && m.pkg.isNotEmpty() }.lastOrNull()?.pkg.orEmpty()
                   pendingVerb = ccIntentVerb(text, chosen)
         scope.launch {
-            val res = withContext(Dispatchers.IO) { ccCall(url, text, chosen, history) }
+            val res = withContext(Dispatchers.IO) {
+    if (chosen.startsWith("TOOL_")) {
+        val tr = ccToolCall(ctx, url, text, chosen)
+        CcMsg("assistant", tr.text, tr.meta, media = tr.media)
+    } else {
+        ccCall(url, text, chosen, history)
+    }
+}
                       CcAtt.pending = emptyList()
             msgs.add(res)
             busy = false
@@ -412,7 +430,12 @@ if (keyDialog) {
                             ctx.startActivity(Intent(ctx, MainActivity::class.java))
                         }
                     )
-                    DropdownMenuItem(text = { Text("📥 تنزيل وتثبيت آخر APK") }, onClick = {
+                    DropdownMenuItem(text = { Text("🆕 مشروع جديد (نسيان الحالي)") }, onClick = {
+    menu = false
+    msgs.add(CcMsg("assistant", "بدأنا مشروعاً جديداً. لن أعدّل المشروع السابق بعد الآن.", "مشروع جديد"))
+    ccSave(prefs, msgs)
+})
+DropdownMenuItem(text = { Text("📥 تنزيل وتثبيت آخر APK") }, onClick = {
     menu = false
     msgs.add(CcMsg("assistant", "⏳ جاري البحث عن آخر APK جاهز...", "تنزيل"))
     ccDownloadApk(ctx) { r ->

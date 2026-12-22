@@ -29,15 +29,36 @@ function explain(e) {
   return "خطأ GitHub: " + e.message;
 }
 
+async function zipLocation(env, base, art) {
+  const r = await fetch(GH + base + "/actions/artifacts/" + art.id + "/zip", {
+    headers: hdr(env),
+    redirect: "manual"
+  });
+  const loc = r.headers.get("location");
+  if (!loc) return { success: false, error: "تعذر الحصول على رابط التنزيل (HTTP " + r.status + ")." };
+  return { success: true, url: loc, size: art.size_in_bytes, name: art.name };
+}
+
 export async function handleApk(body, env) {
   if (!env.GH_PUBLISH_TOKEN) return { success: false, error: "لم يُضبط توكن GitHub على الخادم." };
-  const repo = String(body.repo || "");
-  if (!/^chad-app-[a-z0-9-]{1,30}$/.test(repo)) {
+  const selfMode = String((body && body.repo) || "") === "self";
+  const repo = selfMode ? String(env.GH_REPO || "Chad") : String((body && body.repo) || "");
+  if (!selfMode && !/^chad-app-[a-z0-9-]{1,30}$/.test(repo)) {
     return { success: false, error: "اسم المستودع غير مسموح. التنزيل متاح فقط لمستودعات chad-app-*." };
   }
   try {
     const me = await gh(env, "/user");
     const base = "/repos/" + me.login + "/" + repo;
+
+    if (selfMode) {
+      const arts = await gh(env, base + "/actions/artifacts?name=CHAD-signed&per_page=5");
+      const art = (arts.artifacts || []).filter(function (a) { return !a.expired; })[0];
+      if (!art) {
+        return { success: false, error: "لا توجد نسخة موقّعة (CHAD-signed) بعد. اضغط «✍️ توقيع ثابت» أو «🏗️ بناء التطبيق» وانتظر دقيقتين." };
+      }
+      return await zipLocation(env, base, art);
+    }
+
     const runs = await gh(env, base + "/actions/runs?per_page=10");
     const list = runs.workflow_runs || [];
     if (!list.length) return { success: false, error: "لا توجد عمليات بناء بعد. انتظر قليلاً." };
@@ -49,20 +70,12 @@ export async function handleApk(body, env) {
     }
     const run = list.filter(function (r) { return r.status === "completed" && r.conclusion === "success"; })[0];
     if (!run) return { success: false, error: "لا يوجد بناء ناجح بعد." };
-
     const arts = await gh(env, base + "/actions/runs/" + run.id + "/artifacts");
     const art = (arts.artifacts || []).filter(function (a) {
       return !a.expired && String(a.name).indexOf("app-debug") === 0;
     })[0];
     if (!art) return { success: false, error: "لم أجد ملف APK (app-debug) أو انتهت صلاحيته." };
-
-    const r = await fetch(GH + base + "/actions/artifacts/" + art.id + "/zip", {
-      headers: hdr(env),
-      redirect: "manual"
-    });
-    const loc = r.headers.get("location");
-    if (!loc) return { success: false, error: "تعذر الحصول على رابط التنزيل (HTTP " + r.status + ")." };
-    return { success: true, url: loc, size: art.size_in_bytes, name: art.name };
+    return await zipLocation(env, base, art);
   } catch (e) {
     return { success: false, error: explain(e) };
   }
