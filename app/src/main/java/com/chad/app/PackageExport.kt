@@ -72,6 +72,8 @@ internal fun ccPublish(ctx: Context, filesJson: String) {
             val base = prefs.getString("worker_url", DEFAULT_WORKER_URL).orEmpty().trim()
                 .trimEnd('/').replace(Regex("/api/.*$"), "")
             val body = JSONObject().put("name", "chad-app").put("files", JSONArray(filesJson))
+                      val bin = ccZipBinaries(ctx)
+                      if (bin.length() > 0) body.put("binary", bin)
             val c = URL("$base/api/publish").openConnection() as HttpURLConnection
             c.requestMethod = "POST"
             c.setRequestProperty("Connection", "close")

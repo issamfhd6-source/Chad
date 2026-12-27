@@ -34,7 +34,7 @@ import java.net.URL
 private val CC_MAINT_NOTES = """
 🔧 قواعد الصيانة
 
-• تحديث التطبيق نفسه: اضغط «🏗️ بناء التطبيق»، وبعد نحو 4 دقائق اضغط «⬆️ تحديث CHAD». يعمل فقط مع النسخة الموقّعة (CHAD-signed): ثبّتها يدوياً مرة واحدة بعد حذف القديمة.
+• تحديث التطبيق نفسه: زر «⬆️ تحديث CHAD» يبني نسخة جديدة إن لزم، ينتظر التوقيع، ثم ينزّل ويثبّت تلقائياً (يعمل مع النسخة الموقّعة CHAD-signed).
 • لو ظهر «تعارض مع الحزمة» عند التحديث فالنسخة المثبتة موقّعة بمفتاح مختلف: احذفها ثم ثبّت CHAD-signed.
 • الأزرار أعلاه تشغّل workflows آمنة على GitHub. بعد أي إطلاق اضغط «فحص الحالة» بعد دقيقة لترى النتيجة.
 • «المسار غير موجود» أو أخطاء 404: اضغط «إنقاذ النشر» ثم «طبيب Gemini».
@@ -42,6 +42,8 @@ private val CC_MAINT_NOTES = """
 • 503 و429 من Gemini عادية ومؤقتة: الخادم ينتقل تلقائياً للمزود التالي.
 • توكن النشر (GH_PUBLISH_TOKEN) ينتهي: يظهر عدد الأيام في «فحص الحالة». عند اقترابه جدّده من إعدادات GitHub ثم حدّث الـ Secret بنفس الاسم.
 • تسرّب مفتاح الوصول: غيّر APP_TOKEN في GitHub Secrets، شغّل setup-android-14 مرة واحدة، ثم أدخل المفتاح الجديد في الإعدادات أعلاه.
+• عند انتهاء حصة مزوّد أو طلبه اشتراكاً مدفوعاً: يُحوَّل الطلب تلقائياً إلى مزوّد آخر مع إشعار في المحادثة. «فحص الحالة» يعرض 💳 للمزوّد الذي يتطلب اشتراكاً.
+• «🩺 طبيب Gemini» صار يفحص كل المزودين ويحدّث قوائم الموديلات تلقائياً (ويعمل أسبوعياً).
 • التوقيع الثابت: ثبّت نسخة CHAD-signed مرة واحدة بعد حذف القديمة، وبعدها تُثبَّت التحديثات فوقها مباشرة.
 • لا تُعِد تشغيل ملفات setup-android القديمة من 1 إلى 19: تكتب ملفات قديمة فوق الجديدة.
 • المستودعات chad-app-* تتراكم في حسابك: احذف غير المهم من إعدادات كل مستودع على GitHub.
@@ -133,7 +135,8 @@ private fun ccMaintFmt(j: JSONObject): String {
         for (i in 0 until provs.length()) {
             val p = provs.getJSONObject(i)
             val ok = p.optString("status") == "جاهز"
-            sb.append(if (ok) "🟢 " else "🟠 ").append(p.optString("id"))
+            val paid = p.optString("kind") == "paid" || p.optString("kind") == "auth"
+                      sb.append(if (ok) "🟢 " else if (paid) "💳 " else "🟠 ").append(p.optString("id"))
             if (!ok) sb.append(" — ").append(p.optString("reason")).append(" (").append(p.optInt("minutes")).append(" د)")
             sb.append("\n")
         }
@@ -182,7 +185,6 @@ internal fun CcMaintenanceDialog(onClose: () -> Unit) {
     }
 
     val actions = listOf(
-        "🏗️ بناء التطبيق" to "build",
         "✍️ توقيع ثابت" to "sign",
         "🚑 إنقاذ النشر" to "rescue",
         "🩺 طبيب Gemini" to "doctor",
@@ -226,8 +228,8 @@ internal fun CcMaintenanceDialog(onClose: () -> Unit) {
                 }
                 Spacer(modifier = Modifier.height(8.dp))
                 TextButton(onClick = {
-    run("البحث عن نسخة موقّعة") { ccSelfUpdate(ctx) }
-}) { Text("⬆️ تحديث CHAD (نسخة موقّعة)", fontSize = 13.sp) }
+    run("تحديث CHAD") { ccSelfUpdateFlow(ctx) { p -> out = p } }
+}) { Text("⬆️ تحديث CHAD (بناء + تثبيت)", fontSize = 13.sp) }
 Text("🚀 إجراءات الصيانة", fontSize = 14.sp)
                 actions.chunked(2).forEach { pair ->
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {

@@ -1,0 +1,22 @@
+[
+    {
+        "merged": "com.chad.app-merged_res-43:/drawable_ic_launcher_background.xml.flat",
+        "source": "com.chad.app-main-45:/drawable/ic_launcher_background.xml"
+    },
+    {
+        "merged": "com.chad.app-merged_res-43:/mipmap-anydpi-v26_ic_launcher.xml.flat",
+        "source": "com.chad.app-main-45:/mipmap-anydpi-v26/ic_launcher.xml"
+    },
+    {
+        "merged": "com.chad.app-merged_res-43:/drawable_ic_launcher_foreground.xml.flat",
+        "source": "com.chad.app-main-45:/drawable/ic_launcher_foreground.xml"
+    },
+    {
+        "merged": "com.chad.app-merged_res-43:/mipmap-anydpi-v26_ic_launcher_round.xml.flat",
+        "source": "com.chad.app-main-45:/mipmap-anydpi-v26/ic_launcher_round.xml"
+    },
+    {
+        "merged": "com.chad.app-merged_res-43:/xml_file_paths.xml.flat",
+        "source": "com.chad.app-main-45:/xml/file_paths.xml"
+    }
+]
