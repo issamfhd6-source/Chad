@@ -1,4 +1,5 @@
 import base from "./index.js";
+import { handleCfProbe } from "./cfprobe.js";
 import { handleTool2 } from "./tools2.js";
 import { tryMedia, diagMedia } from "./mediagen.js";
 import { handleMaint } from "./maint.js";
@@ -106,6 +107,11 @@ if (u.pathname === "/api/mediadiag" && req.method === "POST") {
   let db = {};
   try { db = await req.json(); } catch (e) {}
   return J(await diagMedia(env, db), 200);
+}
+if (u.pathname === "/api/cfprobe" && req.method === "POST") {
+  let cb = {};
+  try { cb = await req.json(); } catch (e) {}
+  return (typeof streamJson === "function") ? streamJson(ctx, function () { return handleCfProbe(cb, env); }) : J(await handleCfProbe(cb, env), 200);
 }
 if (u.pathname === "/api/providers") {
       return J({ success: true, providers: providerStatus(env) });

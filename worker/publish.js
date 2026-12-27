@@ -55,6 +55,16 @@ export async function handlePublish(body, env) {
     const c = String(f.content || "").slice(0, 250000);
     files.push({ path: p, content: c.length ? c : "\n" });
   }
+  const bins = [];
+  let binChars = 0;
+  (Array.isArray(body.binary) ? body.binary : []).slice(0, 30).forEach(function (b) {
+    const p = String((b && b.path) || "");
+    const d = String((b && b.b64) || "");
+    if (!okPath(p) || !d || d.length > 1300000 || binChars + d.length > 4200000) return;
+    if (!/^[A-Za-z0-9+\/=\s]+$/.test(d)) return;
+    binChars += d.length;
+    bins.push({ path: p, b64: d.replace(/\s+/g, "") });
+  });
   if (!files.length) return { success: false, error: "لا توجد ملفات صالحة للرفع (files)." };
   try {
     const me = await gh(env, "GET", "/user");
@@ -83,14 +93,23 @@ export async function handlePublish(body, env) {
     }
     const parentSha = ref.object.sha;
     const parent = await gh(env, "GET", rp + "/git/commits/" + parentSha);
-    const tree = await gh(env, "POST", rp + "/git/trees", {
-      base_tree: parent.tree.sha,
-      tree: files.map(function (f) { return { path: f.path, mode: "100644", type: "blob", content: f.content }; })
-    });
+    const entries = files.map(function (f) { return { path: f.path, mode: "100644", type: "blob", content: f.content }; });
+    const have = {};
+    files.forEach(function (f) { have[f.path] = true; });
+    for (let i = 0; i < bins.length; i += 4) {
+      const chunk = bins.slice(i, i + 4);
+      const blobs = await Promise.all(chunk.map(function (b) {
+        return gh(env, "POST", rp + "/git/blobs", { content: b.b64, encoding: "base64" });
+      }));
+      chunk.forEach(function (b, k) {
+        if (!have[b.path]) entries.push({ path: b.path, mode: "100644", type: "blob", sha: blobs[k].sha });
+      });
+    }
+    const tree = await gh(env, "POST", rp + "/git/trees", { base_tree: parent.tree.sha, tree: entries });
     const commit = await gh(env, "POST", rp + "/git/commits", { message: "Add generated project (CHAD)", tree: tree.sha, parents: [parentSha] });
     await gh(env, "PATCH", rp + "/git/refs/heads/" + branch, { sha: commit.sha, force: false });
     const url = "https://github.com/" + login + "/" + repo.name;
-    return { success: true, name: repo.name, repoUrl: url, actionsUrl: url + "/actions", files: files.length };
+    return { success: true, name: repo.name, repoUrl: url, actionsUrl: url + "/actions", files: files.length, binary: bins.length };
   } catch (e) {
     return { success: false, error: explain(e) };
   }

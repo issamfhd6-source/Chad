@@ -1,103 +1,101 @@
-import { projectContext } from "./memory.js";
-import { buildUserContent } from "./attach.js";
-import { PACKAGER_PROMPT_V2, PACKAGER_PROMPT_CUSTOM, isCustomProject, buildQualityPackage } from "./quality.js";
+// المنسّق: يوجّه الطلب تلقائياً إلى الوكيل أو الأداة المناسبة ويجمع النتائج
 import { chatFailover } from "./providers.js";
-import { PACKAGER_PROMPT, buildPackage } from "./packager.js";
-const RULES = "Project CHAD A.V.S, package com.chad.app. Android minSdk 26, compileSdk 34, Kotlin 1.9.22, Compose BOM 2023.10.01, compiler ext 1.5.8, AGP 8.2.2, Gradle 8.2. Free services only. Never mention Google trademarks in UI text. Answer in clear Arabic, code in English. Prefer small patches; for big files propose a GitHub Actions generator workflow.";
+import { buildUserContent } from "./attach.js";
+import { projectContext } from "./memory.js";
+import { PACKAGER_PROMPT_V2, PACKAGER_PROMPT_CUSTOM, isCustomProject, buildQualityPackage } from "./quality.js";
+import { isFlutterProject, FLUTTER_PROMPT, buildFlutterPackage } from "./flutter.js";
+import { routeIntent } from "./router.js";
+import { wantsDrawing, handleArch, ARCH_SYSTEM } from "./arch.js";
+import { tryMedia } from "./mediagen.js";
+import { compileMedia } from "./media.js";
+
+const RULES = "Project CHAD A.V.S (package com.chad.app). Android minSdk 26, compileSdk 34, Kotlin 1.9.22, Compose BOM 2023.10.01. Free services only. Answer in clear Arabic, code in English. Be concise.";
+
 const SYSTEMS = {
-  ANDROID_ARCHITECT: "You are a senior Android architect (Kotlin, Compose, Room, UI). " + RULES,
-  MEDIA_AGENT: "You design image, audio and video generation flows and prompts. " + RULES,
+  ANDROID_ARCHITECT: "You are a senior Android architect (Kotlin, Compose, Room, UI) and a helpful general assistant: answer any question clearly and correctly. " + RULES,
+  MEDIA_AGENT: "You design image, audio and video generation flows and write excellent prompts for them. " + RULES,
   PACKAGER_AGENT: PACKAGER_PROMPT_V2,
   DEPLOY_AGENT: "You write GitHub Actions, Releases and Cloudflare deployment steps. " + RULES,
-  QA_AGENT: "You review code and build logs: compile errors, security, performance, minSdk 26, RTL, APK size. Give exact fixes. " + RULES
+  QA_AGENT: "You review code and build logs: compile errors, security, performance, minSdk 26, RTL, APK size. Give exact fixes. " + RULES,
+  ARCH_ENGINEER: ARCH_SYSTEM
 };
 export const AGENT_NAMES = Object.keys(SYSTEMS);
 
-function route(p) {
-  const s = (p || "").toLowerCase();
-  if (/error|exception|failed|فشل|خطأ|review|مراجع|اختبار/.test(s)) return "QA_AGENT";
-  if (/workflow|actions|deploy|نشر|release|wrangler/.test(s)) return "DEPLOY_AGENT";
-  if (/zip|package|حزمة|مشروع كامل|شجرة/.test(s)) return "PACKAGER_AGENT";
-  if (/image|audio|video|صورة|صوت|فيديو|tts/.test(s)) return "MEDIA_AGENT";
-  return "ANDROID_ARCHITECT";
+const ROLE = { ANDROID_ARCHITECT: "code", PACKAGER_AGENT: "code", QA_AGENT: "code", DEPLOY_AGENT: "code", MEDIA_AGENT: "chat", ARCH_ENGINEER: "reason" };
+
+function ttsText(prompt) {
+  const q = /[«"“]([^»"”]{3,})[»"”]/.exec(prompt);
+  if (q) return q[1];
+  const t = String(prompt).replace(/^\s*(اقرأ|إقرأ|حوّ?ل|ولّ?د|اعمل|أنشئ)[^:：\n]*?(?:[:：]|\bالتالي\b|\bهذا\b)\s*/i, "").trim();
+  return (t.length >= 3 ? t : String(prompt)).slice(0, 900);
 }
 
-const CF_MODELS = [
-  "@cf/meta/llama-4-scout-17b-16e-instruct",
-  "@cf/zai-org/glm-4.7-flash",
-  "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
-];
-
-function cfText(r) {
-  if (!r) return "";
-  if (typeof r === "string") return r;
-  if (r.response) return r.response;
-  if (r.choices && r.choices[0] && r.choices[0].message) return r.choices[0].message.content || "";
-  return "";
-}
-
-async function viaWorkersAI(env, messages) {
-  if (!env.AI) throw new Error("no AI binding");
-  const models = env.CF_MODEL ? [env.CF_MODEL].concat(CF_MODELS) : CF_MODELS;
-  const errs = [];
-  for (const m of models) {
-    try {
-      const r = await env.AI.run(m, { messages, max_tokens: 3500 });
-      const c = cfText(r);
-      if (!c) throw new Error("empty");
-      return { provider: "cloudflare-ai:" + m, content: c };
-    } catch (e) {
-      errs.push(m.split("/").pop() + ": " + String(e.message).slice(0, 80));
-    }
+async function toolRoute(env, route, prompt, body) {
+  const base = { success: true, task: "agent", agent: "MEDIA_AGENT", routed: true };
+  if (route === "TOOL_IMAGE") {
+    const used = await compileMedia(env, "image", prompt);
+    const r = await tryMedia(env, "image", used || prompt, body);
+    if (!r) return Object.assign({}, base, { success: false, error: "تعذر توليد الصورة حالياً. جرّب لاحقاً أو غيّر الوصف." });
+    return Object.assign({}, base, { provider: r.provider, imageUrl: r.imageUrl, content: "🎨 تم توليد الصورة." + (used ? "\n\n🎯 الوصف المُستخدم: " + used : "") });
   }
-  throw new Error(errs.join(" ; "));
-}
-
-async function viaPollinations(messages) {
-  const ctl = new AbortController();
-  const t = setTimeout(() => ctl.abort(), 30000);
-  try {
-    const r = await fetch("https://text.pollinations.ai/openai", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ model: "openai", messages }),
-      signal: ctl.signal
-    });
-    if (!r.ok) throw new Error("HTTP " + r.status);
-    const j = await r.json();
-    const c = j.choices[0].message.content;
-    if (!c) throw new Error("empty");
-    return { provider: "pollinations", content: c };
-  } finally {
-    clearTimeout(t);
+  if (route === "TOOL_TTS") {
+    const r = await tryMedia(env, "audio_tts", ttsText(prompt), body);
+    if (!r) return Object.assign({}, base, { success: false, error: "تعذر توليد الصوت حالياً (الحصة المجانية). جرّب بنص أقصر أو لاحقاً." });
+    return Object.assign({}, base, { provider: r.provider, audioBase64: r.audioBase64, audioMime: r.audioMime, content: "🔊 تم توليد الصوت." });
   }
-}
-
-async function callLLM(env, messages) {
-  const r = await chatFailover(env, messages, { vision: messages.some(function (m) { return Array.isArray(m.content); }) });
-  return { provider: r.provider, content: r.content, notice: r.notice, tried: r.tried };
+  return Object.assign({}, base, { provider: "local", content: "🎬 توليد الفيديو متاح من شاشة «الأدوات» (⋮ ثم الأدوات) لأنه يحتاج دمج MP4 على الجهاز." });
 }
 
 export async function handleAgent(body, env) {
-  const prompt = String(body.prompt || "").slice(0, 8000);
+  const hasAtt = Array.isArray(body.attachments) && body.attachments.length > 0;
+  let prompt = String(body.prompt || "").slice(0, 8000);
+  if (!prompt && hasAtt) prompt = "حلّل المرفقات وأخبرني بأهم ما فيها";
   if (!prompt) return { success: false, task: "agent", error: "prompt مطلوب" };
+  const project = Array.isArray(body.project) ? body.project : [];
   let agent = String(body.agent || "auto").toUpperCase();
-  if (!SYSTEMS[agent]) agent = (Array.isArray(body.project) && body.project.length && /(عدل|عدّل|أضف|اضف|غير|غيّر|احذف|أصلح|اصلح|حسن|حسّن|حول|حوّل|add |change|fix|modify|refactor|update|remove|implement|create)/i.test(prompt)) ? "PACKAGER_AGENT" : route(prompt);
-  const hist = Array.isArray(body.history) ? body.history.slice(-10) : [];
-  const messages = [{ role: "system", content: (agent === "PACKAGER_AGENT" && isCustomProject(body.project)) ? PACKAGER_PROMPT_CUSTOM : SYSTEMS[agent] }];
-  for (const m of hist) {
-    if (m && (m.role === "user" || m.role === "assistant") && m.content)
-      messages.push({ role: m.role, content: String(m.content).slice(0, 4000) });
+  let routed = false;
+  let routeReason = "";
+  if (!SYSTEMS[agent]) {
+    const r = routeIntent(prompt, { hasProject: project.length > 0 });
+    routed = true;
+    routeReason = r.reason;
+    if (r.route.indexOf("TOOL_") === 0 && !hasAtt) {
+      const t = await toolRoute(env, r.route, prompt, body);
+      t.routeReason = routeReason;
+      return t;
+    }
+    agent = SYSTEMS[r.route] ? r.route : "ANDROID_ARCHITECT";
   }
-  messages.push({ role: "user", content: buildUserContent((projectContext(body.project, prompt) ? projectContext(body.project, prompt) + "\n\nREQUEST:\n" + prompt : prompt), body.attachments) });
+  if (agent === "ARCH_ENGINEER" && wantsDrawing(prompt)) {
+    const a = await handleArch(env, body, prompt);
+    a.routed = routed;
+    a.routeReason = routeReason;
+    return a;
+  }
+  const flutter = agent === "PACKAGER_AGENT" && isFlutterProject(project);
+  const custom = agent === "PACKAGER_AGENT" && !flutter && isCustomProject(project);
+  const system = flutter ? FLUTTER_PROMPT : (custom ? PACKAGER_PROMPT_CUSTOM : SYSTEMS[agent]);
+  const messages = [{ role: "system", content: system }];
+  (Array.isArray(body.history) ? body.history.slice(-10) : []).forEach(function (m) {
+    if (m && (m.role === "user" || m.role === "assistant") && m.content) messages.push({ role: m.role, content: String(m.content).slice(0, 4000) });
+  });
+  const ctx = projectContext(project, prompt);
+  messages.push({ role: "user", content: buildUserContent(ctx ? ctx + "\n\nREQUEST:\n" + prompt : prompt, body.attachments) });
   try {
-    const out = await callLLM(env, messages);
+    const out = await chatFailover(env, messages, { role: ROLE[agent] || "chat" });
+    const res = { success: true, task: "agent", agent: agent, provider: out.provider, notice: out.notice || "", tried: out.tried || [], switched: out.switched || [], routed: routed, routeReason: routeReason };
     if (agent === "PACKAGER_AGENT") {
-  const pk = await buildQualityPackage(env, out.content, body.name, prompt, body.project);
-  return { success: true, task: "agent", agent, provider: out.provider, notice: out.notice || "", tried: out.tried || [], content: pk.summary, files: pk.files, name: pk.name };
-}
-return { success: true, task: "agent", agent, provider: out.provider, notice: out.notice || "", tried: out.tried || [], content: out.content };
+      const pk = flutter
+        ? await buildFlutterPackage(env, out.content, body.name, prompt, project)
+        : await buildQualityPackage(env, out.content, body.name, prompt, project);
+      res.content = pk.summary;
+      res.files = pk.files;
+      res.name = pk.name;
+      return res;
+    }
+    res.content = out.content;
+    return res;
   } catch (e) {
-    return { success: false, task: "agent", agent, error: e.message };
+    return { success: false, task: "agent", agent: agent, error: e.message };
   }
 }
