@@ -1,0 +1,1449 @@
+name: "Providers + Auto Router + Flutter + Doctor (setup-android-28)"
+on: workflow_dispatch
+permissions:
+  contents: write
+  actions: write
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    steps:
+      - name: "Checkout"
+        uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.GH_PUBLISH_TOKEN }}
+
+      - name: "Write worker modules"
+        run: |
+          cat > worker/providers.js <<'EOF_PROV'
+          // طبقة المزودين v3: عدة مزودين مجانيين مع أدوار (code/chat/vision) وتبديل تلقائي
+          const DEAD = new Map();
+
+          const DEFAULT_CF = [
+            "@cf/meta/llama-4-scout-17b-16e-instruct",
+            "@cf/zai-org/glm-4.7-flash",
+            "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
+          ];
+          const URLS = {
+            gemini: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+            github: "https://models.github.ai/inference/chat/completions",
+            groq: "https://api.groq.com/openai/v1/chat/completions",
+            cerebras: "https://api.cerebras.ai/v1/chat/completions",
+            mistral: "https://api.mistral.ai/v1/chat/completions",
+            openrouter: "https://openrouter.ai/api/v1/chat/completions",
+            hf: "https://router.huggingface.co/v1/chat/completions",
+            pollinations: "https://text.pollinations.ai/openai"
+          };
+          const ORDER = {
+            code: ["gemini", "github", "mistral", "cerebras", "groq", "openrouter", "hf", "cf", "pollinations"],
+            chat: ["gemini", "groq", "cerebras", "github", "mistral", "openrouter", "hf", "cf", "pollinations"],
+            reason: ["gemini", "github", "cerebras", "groq", "mistral", "openrouter", "hf", "cf", "pollinations"],
+            vision: ["gemini", "github", "cf", "groq", "mistral", "openrouter", "hf", "cerebras", "pollinations"]
+          };
+          const VISION_RE = {
+            gemini: /./,
+            github: /gpt-4|gpt-5|llama-4|llama-3\.2-(11|90)b|phi-4-multimodal|pixtral|gemini/i,
+            cf: /llama-4|gemma-3|llava|vision|mistral-small-3/i,
+            groq: /llama-4|vision/i,
+            mistral: /pixtral|mistral-(small|medium)/i,
+            openrouter: /vision|vl|gemma-3|llama-4/i,
+            hf: /vision|vl/i,
+            cerebras: /(?!)/,
+            pollinations: /(?!)/
+          };
+          const CODER_RE = /coder|code|kimi|gpt-oss-120b|deepseek|qwen/i;
+
+          function has(v) {
+            return !!v && v !== "none";
+          }
+
+          function uniq(a) {
+            return a.filter(function (x, i) { return x && a.indexOf(x) === i; });
+          }
+
+          function list(v) {
+            return String(v || "").split(",").map(function (s) { return s.trim(); }).filter(Boolean);
+          }
+
+          const NAMES = { gemini: "Gemini", github: "GitHub Models", groq: "Groq", cerebras: "Cerebras", mistral: "Mistral", openrouter: "OpenRouter", hf: "Hugging Face", cf: "Cloudflare AI", pollinations: "Pollinations" };
+
+          function pname(id) {
+            return NAMES[String(id).split(":")[0]] || String(id);
+          }
+
+          function classify(status, msg) {
+            const m = String(msg || "");
+            if (status === 402 || /payment|subscri|billing[^.]*required|upgrade|insufficient[_ ]?(quota|funds|credit)|requires? (a )?(paid|billing)|not available (on|for) the free|limit:\s*0\b/i.test(m))
+              return { kind: "paid", ar: "يتطلب اشتراكاً مدفوعاً", ms: 24 * 3600e3 };
+            if (status === 401 || status === 403)
+              return { kind: "auth", ar: "المفتاح غير صالح أو يتطلب اشتراكاً", ms: 6 * 3600e3 };
+            if (status === 404 || /deprecated|not found|no such model|unknown model|5028/i.test(m))
+              return { kind: "gone", ar: "الموديل لم يعد متاحاً", ms: 12 * 3600e3 };
+            if (/daily|allocation/i.test(m))
+              return { kind: "quota", ar: "انتهت الحصة اليومية المجانية", ms: 3600e3 };
+            if (status === 429 || status === 413 || /quota|rate.?limit|neuron|exceeded|capacity|too many|too large/i.test(m))
+              return { kind: "quota", ar: "انتهت الحصة المجانية مؤقتاً", ms: 5 * 60e3 };
+            return { kind: "error", ar: "خطأ مؤقت", ms: 30e3 };
+          }
+
+          function flatten(messages) {
+            return messages.map(function (m) {
+              if (!Array.isArray(m.content)) return m;
+              const t = m.content.map(function (p) { return p && p.type === "text" ? p.text : ""; }).join("\n").trim();
+              return { role: m.role, content: t };
+            });
+          }
+
+          async function oai(url, key, model, messages, extra, maxTokens) {
+            const ctl = new AbortController();
+            const t = setTimeout(function () { ctl.abort(); }, 60000);
+            try {
+              const r = await fetch(url, {
+                method: "POST",
+                headers: Object.assign({ "Content-Type": "application/json", Authorization: "Bearer " + key }, extra || {}),
+                body: JSON.stringify({ model: model, messages: messages, max_tokens: maxTokens || 4500 }),
+                signal: ctl.signal
+              });
+              if (!r.ok) {
+                const txt = await r.text().catch(function () { return ""; });
+                const e = new Error("HTTP " + r.status + " " + txt.slice(0, 160));
+                e.status = r.status;
+                throw e;
+              }
+              const j = await r.json();
+              const c = j.choices && j.choices[0] && j.choices[0].message && j.choices[0].message.content;
+              if (!c) throw new Error("empty");
+              return c;
+            } finally {
+              clearTimeout(t);
+            }
+          }
+
+          export function cfExtract(r) {
+            if (!r) return "";
+            if (typeof r === "string") return r;
+            if (typeof r.response === "string" && r.response) return r.response;
+            if (r.result && typeof r.result.response === "string") return r.result.response;
+            if (r.choices && r.choices[0] && r.choices[0].message) {
+              const c = r.choices[0].message.content;
+              if (typeof c === "string" && c) return c;
+            }
+            if (Array.isArray(r.output)) {
+              let s = "";
+              r.output.forEach(function (o) {
+                if (o && Array.isArray(o.content)) {
+                  o.content.forEach(function (c) { if (c && typeof c.text === "string") s += c.text; });
+                } else if (o && typeof o.text === "string") {
+                  s += o.text;
+                }
+              });
+              if (s) return s;
+            }
+            if (typeof r.output_text === "string") return r.output_text;
+            return "";
+          }
+
+          async function cf(env, model, messages, maxTokens) {
+            const r = await env.AI.run(model, { messages: messages, max_tokens: Math.min(maxTokens || 3000, 3500) });
+            const c = cfExtract(r);
+            if (!c) throw new Error("empty");
+            return c;
+          }
+
+          function cfSort(models, role) {
+            if (role !== "code") return models;
+            const score = function (m) { return CODER_RE.test(m) ? 0 : 1; };
+            return models.map(function (m, i) { return { m: m, i: i }; })
+              .sort(function (a, b) { return score(a.m) - score(b.m) || a.i - b.i; })
+              .map(function (x) { return x.m; });
+          }
+
+          export function candidates(env, opts) {
+            const role = (opts && opts.role) || "chat";
+            const by = {};
+            const add = function (p, id, model, run) {
+              (by[p] = by[p] || []).push({ id: id, provider: p, model: model, vision: VISION_RE[p].test(model), run: run });
+            };
+            if (has(env.GEMINI_API_KEY)) {
+              uniq(list(env.GEMINI_MODELS).concat([env.GEMINI_MODEL, env.GEMINI_MODEL2, "gemini-2.5-flash", "gemini-2.5-flash-lite"])).forEach(function (m) {
+                add("gemini", "gemini:" + m, m, function (x, mt) { return oai(URLS.gemini, env.GEMINI_API_KEY, m, x, null, Math.max(mt || 0, 8000)); });
+              });
+            }
+            if (has(env.GH_MODELS_TOKEN)) {
+              uniq(list(env.GH_MODELS).concat(["openai/gpt-4.1", "openai/gpt-4.1-mini"])).forEach(function (m) {
+                add("github", "github:" + m, m, function (x, mt) {
+                  return oai(URLS.github, env.GH_MODELS_TOKEN, m, x, { Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28" }, Math.min(mt || 4000, 4000));
+                });
+              });
+            }
+            if (has(env.GROQ_API_KEY)) {
+              uniq(list(env.GROQ_MODELS).concat([env.GROQ_MODEL || "llama-3.3-70b-versatile", "openai/gpt-oss-120b"])).forEach(function (m) {
+                add("groq", "groq:" + m, m, function (x, mt) { return oai(URLS.groq, env.GROQ_API_KEY, m, x, null, mt); });
+              });
+            }
+            if (has(env.CEREBRAS_API_KEY)) {
+              uniq(list(env.CEREBRAS_MODELS).concat(["gpt-oss-120b", "llama-3.3-70b"])).forEach(function (m) {
+                add("cerebras", "cerebras:" + m, m, function (x, mt) { return oai(URLS.cerebras, env.CEREBRAS_API_KEY, m, x, null, mt); });
+              });
+            }
+            if (has(env.MISTRAL_API_KEY)) {
+              uniq(list(env.MISTRAL_MODELS).concat(["mistral-large-latest", "mistral-small-latest"])).forEach(function (m) {
+                add("mistral", "mistral:" + m, m, function (x, mt) { return oai(URLS.mistral, env.MISTRAL_API_KEY, m, x, null, mt); });
+              });
+            }
+            if (has(env.OPENROUTER_API_KEY)) {
+              uniq(list(env.OPENROUTER_MODELS).concat([env.OPENROUTER_MODEL || "qwen/qwen3-coder:free", "openai/gpt-oss-120b:free"])).forEach(function (m) {
+                add("openrouter", "openrouter:" + m, m, function (x, mt) { return oai(URLS.openrouter, env.OPENROUTER_API_KEY, m, x, { "X-Title": "CHAD" }, mt); });
+              });
+            }
+            if (has(env.HF_API_KEY)) {
+              uniq(list(env.HF_MODELS).concat([env.HF_MODEL || "meta-llama/Llama-3.3-70B-Instruct"])).forEach(function (m) {
+                add("hf", "hf:" + m, m, function (x, mt) { return oai(URLS.hf, env.HF_API_KEY, m, x, null, mt); });
+              });
+            }
+            if (env.AI) {
+              const ms = list(env.CF_MODELS);
+              cfSort(ms.length ? ms : DEFAULT_CF, role).forEach(function (m) {
+                add("cf", "cf:" + m.split("/").pop(), m, function (x, mt) { return cf(env, m, x, mt); });
+              });
+            }
+            add("pollinations", "pollinations", "openai", function (x, mt) { return oai(URLS.pollinations, "none", "openai", x, null, mt); });
+
+            let order = (ORDER[role] || ORDER.chat).slice();
+            if (env.PREFER_CF === "true") {
+              order = ["cf"].concat(order.filter(function (p) { return p !== "cf"; }));
+            }
+            const out = [];
+            order.forEach(function (p) { (by[p] || []).forEach(function (c) { out.push(c); }); });
+            return out;
+          }
+
+          export async function chatFailover(env, messages, opts) {
+            const o = opts || {};
+            const maxTokens = o.maxTokens || 4500;
+            const hasImage = messages.some(function (m) { return Array.isArray(m.content); });
+            const wantVision = !!(o.vision || hasImage);
+            const role = wantVision ? "vision" : (o.role || "chat");
+            const all = candidates(env, { role: role });
+            let pool = wantVision ? all.filter(function (c) { return c.vision; }) : all;
+            if (!pool.length) pool = all;
+            const flat = flatten(messages);
+            const tried = [];
+            const fails = {};
+            for (let pass = 0; pass < 2; pass++) {
+              for (const c of pool) {
+                const d = DEAD.get(c.id);
+                const hard = d && (d.kind === "paid" || d.kind === "auth" || d.kind === "gone");
+                if (d && d.until > Date.now() && (pass === 0 || hard)) continue;
+                try {
+                  const content = await c.run(c.vision ? messages : flat, maxTokens);
+                  DEAD.delete(c.id);
+                  const switched = [];
+                  Object.keys(fails).forEach(function (p) {
+                    if (p === c.provider) return;
+                    const f = fails[p];
+                    if (f.kind === "error") return;
+                    switched.push({ provider: pname(p), kind: f.kind, reason: f.ar, to: pname(c.provider) });
+                  });
+                  const notice = switched.map(function (x) {
+                    const icon = x.kind === "paid" || x.kind === "auth" ? "💳" : "⏳";
+                    return icon + " " + x.provider + ": " + x.reason + " — تم التحويل تلقائياً إلى " + x.to;
+                  }).join("\n");
+                  return { provider: c.id, content: content, notice: notice, tried: tried.slice(), switched: switched };
+                } catch (e) {
+                  const k = classify(e.status, e.message);
+                  DEAD.set(c.id, { until: Date.now() + k.ms, kind: k.kind, ar: k.ar });
+                  tried.push(c.id + " (" + k.ar + ")");
+                  if (!fails[c.provider] || k.kind === "paid" || (k.kind === "auth" && fails[c.provider].kind !== "paid")) fails[c.provider] = k;
+                }
+              }
+              if (tried.length) break;
+            }
+            const payers = Object.keys(fails).filter(function (p) { return fails[p].kind === "paid" || fails[p].kind === "auth"; }).map(pname);
+            throw new Error("كل المزودين غير متاحين حالياً: " + (tried.join("، ") || "لا يوجد مزود مُعدّ") + (payers.length ? " — يتطلب اشتراكاً: " + payers.join("، ") : ""));
+          }
+
+          export function providerStatus(env) {
+            return candidates(env, { role: "chat" }).map(function (c) {
+              const d = DEAD.get(c.id);
+              if (d && d.until > Date.now()) {
+                return { id: c.id, status: d.kind === "paid" || d.kind === "auth" ? "يتطلب اشتراكاً" : "معطّل مؤقتاً", kind: d.kind, reason: d.ar, minutes: Math.ceil((d.until - Date.now()) / 60000) };
+              }
+              return { id: c.id, status: "جاهز" };
+            });
+          }
+
+          export function resetProviderState() {
+            DEAD.clear();
+          }
+          EOF_PROV
+          cat > worker/router.js <<'EOF_ROUTER'
+          // موجّه النوايا: يختار الوكيل أو الأداة المناسبة تلقائياً من نص الطلب
+          const ARCH_STRONG = /(مخطط|مخططات|مسقط|خريطة\s*(البيت|المنزل|الشقة|الفيلا|البناء)|floor\s*plan|house\s*plan|blueprint|تمديد(ات)?|شبكة\s*(الصرف|المياه|الكهرباء)|صرف\s*صحي|مجاري|مياه\s*(حلوة|عذبة|مالحة|الشرب)|سباكة|plumbing|electrical\s*(layout|plan|design)|لوحة\s*(الكهرباء|توزيع)|توزيع\s*(غرف|الغرف)|تصميم\s*(بيت|منزل|شقة|فيلا|مبنى|عمارة|دار)|رسم\s*(بيت|منزل|شقة|فيلا|مخطط|هندسي)|أساسات|بلاطة|خرسانة|حديد\s*التسليح|عزل\s*(مائي|حراري)|مواد\s*البناء)/i;
+          const IMAGE_EXPLICIT = /((ولّ?د|أنشئ|انشئ|اصنع|اعمل|ارسم|صمّ?م)\s*(لي\s*)?(صورة|صور|لوحة|شعار|logo|بوستر|ملصق|أيقونة)|generate\s*(an?\s*)?(image|picture)|draw\s*(me\s*)?(an?\s*)?(picture|image)|create\s*(an?\s*)?(image|logo|poster))/i;
+          const TTS = /(اقرأ|إقرأ|قراءة)\s*.*(بصوت|صوتي)|حوّ?ل\s*.*(إلى|ل)\s*(صوت|كلام)|ولّ?د\s*(لي\s*)?(صوت|تعليق صوتي)|text\s*to\s*speech|\btts\b|انطق/i;
+          const VIDEO = /(فيديو|مقطع\s*(فيديو|متحرك)|أنيميشن|video\s*(of|about)?|animation)/i;
+          const DEPLOY = /(workflow|github\s*actions|wrangler|cloudflare|نشر|deploy|release|ci\s*\/?\s*cd|مستودع|repo\b|yaml|yml)/i;
+          const QA = /(خطأ|اخطاء|أخطاء|error|exception|crash|فشل\s*(البناء|الترجمة)|build\s*failed|unresolved|راجع|مراجعة|review|اختبار|test(s)?\b|bug)/i;
+          const BUILD_APP = /((أنشئ|انشئ|اعمل|ابنِ|ابني|صمّ?م|برمج|ولّ?د|اكتب)\s*(لي\s*)?(واجهة\s*|شاشة\s*)?(تطبيق|مشروع|برنامج|app\b|project)|حزمة|zip)/i;
+          const MODIFY = /(عدّ?ل|أضف|اضف|غيّ?ر|احذف|أصلح|اصلح|حسّ?ن|حوّ?ل|ضيف|زيد|إضافة|اضافة|تعديل|تغيير|حذف|إصلاح|اصلاح|تحسين|تطوير|ميزة|شاشة\s*جديدة|(شرح|اشرح)\s*(لي\s*)?(ال)?(مشروع|كود|تطبيق)|add\b|change|fix\b|modify|refactor|update|remove|implement|create|explain\s*(the\s*)?project)/i;
+
+          export function routeIntent(prompt, ctx) {
+            const p = String(prompt || "");
+            const c = ctx || {};
+            if (ARCH_STRONG.test(p) && !/(تصميم|واجهة|شاشة)\s*(تطبيق|app|ui)/i.test(p)) return { route: "ARCH_ENGINEER", reason: "طلب هندسي/معماري" };
+            if (IMAGE_EXPLICIT.test(p)) return { route: "TOOL_IMAGE", reason: "توليد صورة" };
+            if (TTS.test(p)) return { route: "TOOL_TTS", reason: "تحويل نص إلى صوت" };
+            if (VIDEO.test(p) && /(ولّ?د|أنشئ|انشئ|اصنع|اعمل|generate|create|make)/i.test(p)) return { route: "TOOL_VIDEO", reason: "توليد فيديو" };
+            if (c.hasProject && MODIFY.test(p)) return { route: "PACKAGER_AGENT", reason: "تعديل المشروع الحالي" };
+            if (BUILD_APP.test(p)) return { route: "PACKAGER_AGENT", reason: "إنشاء تطبيق" };
+            if (QA.test(p)) return { route: "QA_AGENT", reason: "فحص أو خطأ" };
+            if (DEPLOY.test(p)) return { route: "DEPLOY_AGENT", reason: "نشر وبناء" };
+            return { route: "ANDROID_ARCHITECT", reason: "عام" };
+          }
+          EOF_ROUTER
+          cat > worker/flutter.js <<'EOF_FLUTTER'
+          // دعم مشاريع Flutter المرفوعة: قراءة وتعديل ملفات Dart ثم بناء APK عبر GitHub Actions
+          import { chatFailover } from "./providers.js";
+
+          export const FLUTTER_PROMPT = [
+            "You are modifying an EXISTING Flutter (Dart) Android app given as CURRENT PROJECT.",
+            "Keep its architecture, state management, package name, folder structure, naming style and dependencies.",
+            "Output ONLY files you change or add, each with its COMPLETE new content (no TODO, no placeholders, no '...').",
+            "Allowed paths: lib/**/*.dart, pubspec.yaml (only to add a dependency or asset entry), assets/**/*.json, android/app/src/main/AndroidManifest.xml, android/app/build.gradle(.kts).",
+            "Never change Flutter/Dart SDK constraints, Gradle or Kotlin versions, or existing dependency versions.",
+            "Write every import explicitly and keep null-safety correct. Use only packages already in pubspec.yaml unless the user asks for a new one.",
+            "If the user asks to explain the project, explain it in Arabic (structure, screens, data flow) before any files.",
+            "Format EXACTLY for every file:\n=== FILE: path/to/file ===\n<raw file content, no markdown fences>\n=== END ===",
+            "Write one short Arabic line before the files and 2-3 short Arabic notes after them."
+          ].join(" ");
+
+          const ALLOWED = /^(lib\/.+\.dart|pubspec\.yaml|assets\/.+\.(json|txt|csv|md)|android\/app\/src\/main\/AndroidManifest\.xml|android\/app\/build\.gradle(\.kts)?)$/;
+
+          export const FLUTTER_WF = [
+            "name: Build Flutter APK",
+            "on:",
+            "  push:",
+            "  workflow_dispatch:",
+            "permissions:",
+            "  contents: read",
+            "  id-token: write",
+            "jobs:",
+            "  build:",
+            "    runs-on: ubuntu-latest",
+            "    steps:",
+            "      - uses: actions/checkout@v4",
+            "      - uses: actions/setup-java@v4",
+            "        with:",
+            "          distribution: temurin",
+            "          java-version: \"17\"",
+            "      - uses: subosito/flutter-action@v2",
+            "        with:",
+            "          channel: stable",
+            "          cache: true",
+            "      - run: flutter pub get",
+            "      - run: flutter build apk --debug",
+            "      - name: Sign with the stable CHAD key",
+            "        continue-on-error: true",
+            "        run: |",
+            "          APK=build/app/outputs/flutter-apk/app-debug.apk",
+            "          BT=$(ls $ANDROID_HOME/build-tools | sort -V | tail -n 1)",
+            "          TOKEN=$(curl -sf -H \"Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN\" \"$ACTIONS_ID_TOKEN_REQUEST_URL&audience=chad-brain\" | jq -r .value)",
+            "          curl -sf -H \"Authorization: Bearer $TOKEN\" https://chad-brain.issamfhd6.workers.dev/api/keystore -o ks.json",
+            "          jq -r .keystore ks.json | base64 -d > ks.p12",
+            "          jq -r .pass ks.json > pass.txt",
+            "          \"$ANDROID_HOME/build-tools/$BT/apksigner\" sign --ks ks.p12 --ks-pass file:pass.txt --ks-key-alias chad --out signed.apk \"$APK\"",
+            "          mv -f signed.apk \"$APK\"",
+            "          rm -f ks.json ks.p12 pass.txt",
+            "      - uses: actions/upload-artifact@v4",
+            "        with:",
+            "          name: app-debug",
+            "          path: build/app/outputs/flutter-apk/app-debug.apk",
+            ""
+          ].join("\n");
+
+          export function isFlutterProject(ex) {
+            if (!Array.isArray(ex)) return false;
+            return ex.some(function (f) {
+              return f && String(f.path || "") === "pubspec.yaml" && /(^|\n)\s*flutter\s*:/.test(String(f.content || ""));
+            });
+          }
+
+          function strip(s) {
+            return String(s).replace(/'''[\s\S]*?'''|"""[\s\S]*?"""|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, " ");
+          }
+
+          function balanceIssues(path, content) {
+            const clean = strip(content);
+            const out = [];
+            [["{", "}"], ["(", ")"], ["[", "]"]].forEach(function (q) {
+              const a = clean.split(q[0]).length - 1;
+              const b = clean.split(q[1]).length - 1;
+              if (a !== b) out.push(path + ": عدد الأقواس " + q[0] + q[1] + " غير متوازن (" + a + " مقابل " + b + ")");
+            });
+            return out;
+          }
+
+          function splitBlocks(text) {
+            const hdr = /^[ \t]*={2,}\s*FILE:\s*(.+?)\s*={2,}[ \t]*$/gm;
+            const marks = [];
+            let m;
+            while ((m = hdr.exec(text)) !== null) marks.push({ path: m[1], start: m.index, bodyStart: m.index + m[0].length });
+            const files = [];
+            let after = "";
+            for (let i = 0; i < marks.length; i++) {
+              const end = i + 1 < marks.length ? marks[i + 1].start : text.length;
+              let body = text.slice(marks[i].bodyStart, end);
+              const e = body.search(/^[ \t]*={2,}\s*END\s*={2,}[ \t]*$/m);
+              if (e >= 0) {
+                if (i === marks.length - 1) after = body.slice(e).replace(/^[ \t]*={2,}\s*END\s*={2,}[ \t]*/, "");
+                body = body.slice(0, e);
+              }
+              body = body.replace(/^\s*```[A-Za-z]*\r?\n/, "").replace(/\r?\n```\s*$/, "");
+              body = body.replace(/^\r?\n/, "").replace(/\s+$/, "") + "\n";
+              const p = String(marks[i].path).trim().replace(/[`'"*]/g, "").replace(/^\.?\/+/, "");
+              if (p && p.indexOf("..") < 0 && files.length < 25) files.push({ path: p, content: body.slice(0, 80000) });
+            }
+            const before = marks.length ? text.slice(0, marks[0].start) : text;
+            return { files: files, notes: (before.trim() + "\n" + after.trim()).trim() };
+          }
+
+          function pubspecOk(old, nw) {
+            if (/\t/.test(nw)) return false;
+            if (!/^name\s*:/m.test(nw) || !/(^|\n)dependencies\s*:/.test(nw) || !/(^|\n)\s*flutter\s*:/.test(nw)) return false;
+            const oldName = (/^name\s*:\s*(\S+)/m.exec(old) || [])[1];
+            const newName = (/^name\s*:\s*(\S+)/m.exec(nw) || [])[1];
+            return !oldName || oldName === newName;
+          }
+
+          export async function buildFlutterPackage(env, text, nameIn, prompt, existing) {
+            const raw = String(text || "");
+            const parsed = splitBlocks(raw);
+            const ex = Array.isArray(existing) ? existing : [];
+            if (!parsed.files.length) return { name: "flutter-app", files: [], summary: raw };
+            const map = new Map();
+            ex.forEach(function (f) {
+              if (f && typeof f.path === "string") map.set(f.path, { path: f.path, content: String(f.content || "") });
+            });
+            const changed = [];
+            const rejected = [];
+            parsed.files.forEach(function (f) {
+              if (!ALLOWED.test(f.path)) { rejected.push(f.path); return; }
+              if (f.path === "pubspec.yaml") {
+                const old = map.get("pubspec.yaml");
+                if (old && !pubspecOk(old.content, f.content)) { rejected.push(f.path + " (تعديل غير آمن)"); return; }
+              }
+              map.set(f.path, { path: f.path, content: f.content });
+              changed.push(f.path);
+            });
+            let issues = [];
+            changed.forEach(function (p) {
+              if (/\.dart$/.test(p)) issues = issues.concat(balanceIssues(p, map.get(p).content));
+            });
+            let repairs = 0;
+            if (issues.length) {
+              try {
+                let ctx = "PROBLEMS TO FIX:\n- " + issues.slice(0, 6).join("\n- ") + "\n\nCURRENT FILES:\n";
+                let total = 0;
+                changed.forEach(function (p) {
+                  if (!/\.dart$/.test(p) || total > 22000) return;
+                  const c = map.get(p).content;
+                  total += c.length;
+                  ctx += "=== FILE: " + p + " ===\n" + c + "\n=== END ===\n";
+                });
+                const r = await chatFailover(env, [
+                  { role: "system", content: FLUTTER_PROMPT + " You are now FIXING the Dart files below so they compile. Output only the files you changed, complete." },
+                  { role: "user", content: ctx }
+                ], { role: "code" });
+                const fixed = splitBlocks(r.content).files.filter(function (f) { return changed.indexOf(f.path) >= 0 && /\.dart$/.test(f.path); });
+                fixed.forEach(function (f) {
+                  if (balanceIssues(f.path, f.content).length === 0) map.set(f.path, { path: f.path, content: f.content });
+                });
+                issues = [];
+                changed.forEach(function (p) {
+                  if (/\.dart$/.test(p)) issues = issues.concat(balanceIssues(p, map.get(p).content));
+                });
+                repairs++;
+              } catch (e) {}
+            }
+            const hasWf = Array.from(map.keys()).some(function (p) { return p.indexOf(".github/workflows/") === 0; });
+            if (!hasWf) map.set(".github/workflows/build.yml", { path: ".github/workflows/build.yml", content: FLUTTER_WF });
+            const files = Array.from(map.values());
+            const notes = parsed.notes ? parsed.notes + "\n\n" : "";
+            let q = "";
+            if (repairs) q += "\n🤖 أُجريت مراجعة بالذكاء الصنعي لإصلاح أقواس غير متوازنة.";
+            if (rejected.length) q += "\n🚫 تجاهلتُ ملفات خارج المسموح: " + rejected.join("، ");
+            if (issues.length) q += "\n⚠️ ملاحظات متبقية:\n- " + issues.slice(0, 3).join("\n- ");
+            const summary = notes + "✏️ الملفات المعدّلة أو الجديدة (" + changed.length + "):\n" + changed.map(function (p) { return "- " + p; }).join("\n") + q +
+              "\n\nمشروع Flutter كاملاً (" + files.length + " ملف) جاهز: «حفظ المشروع ZIP» أو «🚀 ابنِ على GitHub» (يُبنى بـ flutter build apk).";
+            return { name: "flutter-app", files: files, summary: summary };
+          }
+          EOF_FLUTTER
+          cat > worker/agents.js <<'EOF_AGENTS'
+          // المنسّق: يوجّه الطلب تلقائياً إلى الوكيل أو الأداة المناسبة ويجمع النتائج
+          import { chatFailover } from "./providers.js";
+          import { buildUserContent } from "./attach.js";
+          import { projectContext } from "./memory.js";
+          import { PACKAGER_PROMPT_V2, PACKAGER_PROMPT_CUSTOM, isCustomProject, buildQualityPackage } from "./quality.js";
+          import { isFlutterProject, FLUTTER_PROMPT, buildFlutterPackage } from "./flutter.js";
+          import { routeIntent } from "./router.js";
+          import { wantsDrawing, handleArch, ARCH_SYSTEM } from "./arch.js";
+          import { tryMedia } from "./mediagen.js";
+          import { compileMedia } from "./media.js";
+
+          const RULES = "Project CHAD A.V.S (package com.chad.app). Android minSdk 26, compileSdk 34, Kotlin 1.9.22, Compose BOM 2023.10.01. Free services only. Answer in clear Arabic, code in English. Be concise.";
+
+          const SYSTEMS = {
+            ANDROID_ARCHITECT: "You are a senior Android architect (Kotlin, Compose, Room, UI) and a helpful general assistant: answer any question clearly and correctly. " + RULES,
+            MEDIA_AGENT: "You design image, audio and video generation flows and write excellent prompts for them. " + RULES,
+            PACKAGER_AGENT: PACKAGER_PROMPT_V2,
+            DEPLOY_AGENT: "You write GitHub Actions, Releases and Cloudflare deployment steps. " + RULES,
+            QA_AGENT: "You review code and build logs: compile errors, security, performance, minSdk 26, RTL, APK size. Give exact fixes. " + RULES,
+            ARCH_ENGINEER: ARCH_SYSTEM
+          };
+          export const AGENT_NAMES = Object.keys(SYSTEMS);
+
+          const ROLE = { ANDROID_ARCHITECT: "code", PACKAGER_AGENT: "code", QA_AGENT: "code", DEPLOY_AGENT: "code", MEDIA_AGENT: "chat", ARCH_ENGINEER: "reason" };
+
+          function ttsText(prompt) {
+            const q = /[«"“]([^»"”]{3,})[»"”]/.exec(prompt);
+            if (q) return q[1];
+            const t = String(prompt).replace(/^\s*(اقرأ|إقرأ|حوّ?ل|ولّ?د|اعمل|أنشئ)[^:：\n]*?(?:[:：]|\bالتالي\b|\bهذا\b)\s*/i, "").trim();
+            return (t.length >= 3 ? t : String(prompt)).slice(0, 900);
+          }
+
+          async function toolRoute(env, route, prompt, body) {
+            const base = { success: true, task: "agent", agent: "MEDIA_AGENT", routed: true };
+            if (route === "TOOL_IMAGE") {
+              const used = await compileMedia(env, "image", prompt);
+              const r = await tryMedia(env, "image", used || prompt, body);
+              if (!r) return Object.assign({}, base, { success: false, error: "تعذر توليد الصورة حالياً. جرّب لاحقاً أو غيّر الوصف." });
+              return Object.assign({}, base, { provider: r.provider, imageUrl: r.imageUrl, content: "🎨 تم توليد الصورة." + (used ? "\n\n🎯 الوصف المُستخدم: " + used : "") });
+            }
+            if (route === "TOOL_TTS") {
+              const r = await tryMedia(env, "audio_tts", ttsText(prompt), body);
+              if (!r) return Object.assign({}, base, { success: false, error: "تعذر توليد الصوت حالياً (الحصة المجانية). جرّب بنص أقصر أو لاحقاً." });
+              return Object.assign({}, base, { provider: r.provider, audioBase64: r.audioBase64, audioMime: r.audioMime, content: "🔊 تم توليد الصوت." });
+            }
+            return Object.assign({}, base, { provider: "local", content: "🎬 توليد الفيديو متاح من شاشة «الأدوات» (⋮ ثم الأدوات) لأنه يحتاج دمج MP4 على الجهاز." });
+          }
+
+          export async function handleAgent(body, env) {
+            const hasAtt = Array.isArray(body.attachments) && body.attachments.length > 0;
+            let prompt = String(body.prompt || "").slice(0, 8000);
+            if (!prompt && hasAtt) prompt = "حلّل المرفقات وأخبرني بأهم ما فيها";
+            if (!prompt) return { success: false, task: "agent", error: "prompt مطلوب" };
+            const project = Array.isArray(body.project) ? body.project : [];
+            let agent = String(body.agent || "auto").toUpperCase();
+            let routed = false;
+            let routeReason = "";
+            if (!SYSTEMS[agent]) {
+              const r = routeIntent(prompt, { hasProject: project.length > 0 });
+              routed = true;
+              routeReason = r.reason;
+              if (r.route.indexOf("TOOL_") === 0 && !hasAtt) {
+                const t = await toolRoute(env, r.route, prompt, body);
+                t.routeReason = routeReason;
+                return t;
+              }
+              agent = SYSTEMS[r.route] ? r.route : "ANDROID_ARCHITECT";
+            }
+            if (agent === "ARCH_ENGINEER" && wantsDrawing(prompt)) {
+              const a = await handleArch(env, body, prompt);
+              a.routed = routed;
+              a.routeReason = routeReason;
+              return a;
+            }
+            const flutter = agent === "PACKAGER_AGENT" && isFlutterProject(project);
+            const custom = agent === "PACKAGER_AGENT" && !flutter && isCustomProject(project);
+            const system = flutter ? FLUTTER_PROMPT : (custom ? PACKAGER_PROMPT_CUSTOM : SYSTEMS[agent]);
+            const messages = [{ role: "system", content: system }];
+            (Array.isArray(body.history) ? body.history.slice(-10) : []).forEach(function (m) {
+              if (m && (m.role === "user" || m.role === "assistant") && m.content) messages.push({ role: m.role, content: String(m.content).slice(0, 4000) });
+            });
+            const ctx = projectContext(project, prompt);
+            messages.push({ role: "user", content: buildUserContent(ctx ? ctx + "\n\nREQUEST:\n" + prompt : prompt, body.attachments) });
+            try {
+              const out = await chatFailover(env, messages, { role: ROLE[agent] || "chat" });
+              const res = { success: true, task: "agent", agent: agent, provider: out.provider, notice: out.notice || "", tried: out.tried || [], switched: out.switched || [], routed: routed, routeReason: routeReason };
+              if (agent === "PACKAGER_AGENT") {
+                const pk = flutter
+                  ? await buildFlutterPackage(env, out.content, body.name, prompt, project)
+                  : await buildQualityPackage(env, out.content, body.name, prompt, project);
+                res.content = pk.summary;
+                res.files = pk.files;
+                res.name = pk.name;
+                return res;
+              }
+              res.content = out.content;
+              return res;
+            } catch (e) {
+              return { success: false, task: "agent", agent: agent, error: e.message };
+            }
+          }
+          EOF_AGENTS
+          cat > worker/cfprobe.js <<'EOF_CFPROBE'
+          import { cfExtract } from "./providers.js";
+
+          export async function handleCfProbe(body, env) {
+            if (!env.AI) return { success: false, error: "لا يوجد ربط AI" };
+            const models = (Array.isArray(body && body.models) ? body.models : [])
+              .filter(function (m) { return /^@cf\/[\w.\-\/]+$/.test(String(m)); })
+              .slice(0, 4);
+            const results = [];
+            for (const m of models) {
+              const t0 = Date.now();
+              try {
+                const r = await Promise.race([
+                  env.AI.run(m, { messages: [{ role: "user", content: "Reply with the single word OK" }], max_tokens: 60 }),
+                  new Promise(function (_, rej) { setTimeout(function () { rej(new Error("timeout")); }, 40000); })
+                ]);
+                const c = cfExtract(r);
+                results.push({ model: m, ok: !!c, ms: Date.now() - t0, sample: String(c).slice(0, 30) });
+              } catch (e) {
+                results.push({ model: m, ok: false, ms: Date.now() - t0, error: String(e && e.message ? e.message : e).slice(0, 100) });
+              }
+            }
+            return { success: true, results: results };
+          }
+          EOF_CFPROBE
+          cat > worker/publish.js <<'EOF_PUBLISH'
+          const GH = "https://api.github.com";
+
+          function sleep(ms) {
+            return new Promise(function (r) { setTimeout(r, ms); });
+          }
+
+          async function gh(env, method, path, body) {
+            const r = await fetch(GH + path, {
+              method: method,
+              headers: {
+                Authorization: "Bearer " + env.GH_PUBLISH_TOKEN,
+                Accept: "application/vnd.github+json",
+                "User-Agent": "chad-brain",
+                "X-GitHub-Api-Version": "2022-11-28",
+                "Content-Type": "application/json"
+              },
+              body: body ? JSON.stringify(body) : undefined
+            });
+            const t = await r.text();
+            let j = {};
+            try { j = JSON.parse(t); } catch (e) {}
+            if (!r.ok) {
+              const e = new Error((j && j.message) || ("HTTP " + r.status));
+              e.status = r.status;
+              throw e;
+            }
+            return j;
+          }
+
+          function cleanName(n) {
+            const s = String(n || "chad-app").toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 30);
+            return s || "chad-app";
+          }
+
+          function okPath(p) {
+            return /^[A-Za-z0-9_.\/-]+$/.test(p) && p.indexOf("..") < 0 && p.charAt(0) !== "/" && p.length < 160;
+          }
+
+          function explain(e) {
+            if (e.status === 401) return "توكن GitHub غير صالح أو منتهي. جدّد GH_PUBLISH_TOKEN.";
+            if (e.status === 403) return "صلاحيات التوكن غير كافية (يلزم repo و workflow) أو تجاوزت حد GitHub: " + e.message;
+            if (e.status === 422) return "تعذر إنشاء المستودع أو رفع الملفات: " + e.message;
+            return "خطأ GitHub: " + e.message;
+          }
+
+          export async function handlePublish(body, env) {
+            if (!env.GH_PUBLISH_TOKEN) {
+              return { success: false, error: "لم يُضبط توكن GitHub (GH_PUBLISH_TOKEN) على الخادم." };
+            }
+            const raw = Array.isArray(body.files) ? body.files : [];
+            const files = [];
+            for (const f of raw.slice(0, 400)) {
+              const p = String((f && f.path) || "");
+              if (!okPath(p)) continue;
+              const c = String(f.content || "").slice(0, 250000);
+              files.push({ path: p, content: c.length ? c : "\n" });
+            }
+            const bins = [];
+            let binChars = 0;
+            (Array.isArray(body.binary) ? body.binary : []).slice(0, 30).forEach(function (b) {
+              const p = String((b && b.path) || "");
+              const d = String((b && b.b64) || "");
+              if (!okPath(p) || !d || d.length > 1300000 || binChars + d.length > 4200000) return;
+              if (!/^[A-Za-z0-9+\/=\s]+$/.test(d)) return;
+              binChars += d.length;
+              bins.push({ path: p, b64: d.replace(/\s+/g, "") });
+            });
+            if (!files.length) return { success: false, error: "لا توجد ملفات صالحة للرفع (files)." };
+            try {
+              const me = await gh(env, "GET", "/user");
+              const login = me.login;
+              let name = cleanName(body.name) + "-" + Date.now().toString(36);
+              const isPrivate = env.PUBLISH_PRIVATE === "true";
+              let repo;
+              try {
+                repo = await gh(env, "POST", "/user/repos", { name: name, description: "Generated by CHAD A.V.S", private: isPrivate, auto_init: true });
+              } catch (e) {
+                if (e.status !== 422) throw e;
+                name = name + "x";
+                repo = await gh(env, "POST", "/user/repos", { name: name, description: "Generated by CHAD A.V.S", private: isPrivate, auto_init: true });
+              }
+              const rp = "/repos/" + login + "/" + repo.name;
+              const branch = repo.default_branch || "main";
+              let ref = null;
+              for (let i = 0; i < 6; i++) {
+                try {
+                  ref = await gh(env, "GET", rp + "/git/ref/heads/" + branch);
+                  break;
+                } catch (e) {
+                  if (i === 5) throw e;
+                  await sleep(1200);
+                }
+              }
+              const parentSha = ref.object.sha;
+              const parent = await gh(env, "GET", rp + "/git/commits/" + parentSha);
+              const entries = files.map(function (f) { return { path: f.path, mode: "100644", type: "blob", content: f.content }; });
+              const have = {};
+              files.forEach(function (f) { have[f.path] = true; });
+              for (let i = 0; i < bins.length; i += 4) {
+                const chunk = bins.slice(i, i + 4);
+                const blobs = await Promise.all(chunk.map(function (b) {
+                  return gh(env, "POST", rp + "/git/blobs", { content: b.b64, encoding: "base64" });
+                }));
+                chunk.forEach(function (b, k) {
+                  if (!have[b.path]) entries.push({ path: b.path, mode: "100644", type: "blob", sha: blobs[k].sha });
+                });
+              }
+              const tree = await gh(env, "POST", rp + "/git/trees", { base_tree: parent.tree.sha, tree: entries });
+              const commit = await gh(env, "POST", rp + "/git/commits", { message: "Add generated project (CHAD)", tree: tree.sha, parents: [parentSha] });
+              await gh(env, "PATCH", rp + "/git/refs/heads/" + branch, { sha: commit.sha, force: false });
+              const url = "https://github.com/" + login + "/" + repo.name;
+              return { success: true, name: repo.name, repoUrl: url, actionsUrl: url + "/actions", files: files.length, binary: bins.length };
+            } catch (e) {
+              return { success: false, error: explain(e) };
+            }
+          }
+          EOF_PUBLISH
+          if [ ! -f worker/arch.js ]; then
+          cat > worker/arch.js <<'EOF_ARCHSTUB'
+          // نسخة مؤقتة: تُستبدل عند تشغيل setup-android-29 (الرسم الهندسي)
+          export const ARCH_SYSTEM =
+            "You are a senior civil/architectural engineer in the Levant region. Answer in clear Arabic with practical engineering guidance on architecture, electrical wiring, fresh water and drainage. Give typical values and remind that final designs need a licensed engineer.";
+          export function wantsDrawing() {
+            return false;
+          }
+          export async function handleArch() {
+            return { success: false, task: "agent", agent: "ARCH_ENGINEER", error: "شغّل setup-android-29 لتفعيل الرسم الهندسي." };
+          }
+          EOF_ARCHSTUB
+          fi
+          ls -la worker | head -n 40
+
+      - name: "Write scripts and the doctor workflow"
+        run: |
+          mkdir -p .github/scripts .github/workflows
+          cat > .github/scripts/doctor.py <<'EOF_DOCTOR'
+          #!/usr/bin/env python3
+          """CHAD model doctor: discovers and probes free models for every configured provider,
+          then writes the best working list per provider to models.env (NAME=a,b,c)."""
+          import json
+          import os
+          import re
+          import sys
+          import time
+          import urllib.error
+          import urllib.request
+
+          EXCL = re.compile(
+              r"embed|whisper|tts|guard|moderat|rerank|ocr|image|imagen|veo|lyria|audio|live|robotics|computer|safeguard|"
+              r"orpheus|playai|transcribe|dall|diffusion|flux|sdxl|speech|vision-preview|nano-banana|omni|customtools|aqa|learnlm|gemma-3n",
+              re.I,
+          )
+
+          RANK = {
+              "groq": [r"gpt-oss-120b", r"llama-3\.3-70b", r"qwen.*(3|32b)", r"kimi", r"llama-4", r"gpt-oss-20b", r"llama-3\.1-8b"],
+              "cerebras": [r"gpt-oss-120b", r"qwen.*235b", r"llama-3\.3-70b", r"glm", r"llama"],
+              "mistral": [r"mistral-large", r"mistral-medium", r"codestral", r"magistral", r"mistral-small", r"open-mistral"],
+              "github": [
+                  r"gpt-5(?!.*(mini|nano|chat))", r"gpt-4\.1(?!.*(mini|nano))", r"deepseek-(v3|r1)", r"llama-(4|3\.3)",
+                  r"gpt-(5|4\.1)-mini", r"gpt-4o(?!.*mini)", r"mistral", r"phi-4",
+              ],
+              "openrouter": [r"qwen3-coder", r"gpt-oss-120b", r"deepseek", r"llama-3\.3-70b", r"glm", r"kimi", r"gemma"],
+              "cf": [r"gpt-oss-120b", r"kimi", r"qwen.*coder", r"qwen3", r"deepseek", r"llama-4", r"llama-3\.3-70b", r"glm", r"gemma", r"mistral", r"llama"],
+          }
+
+          CF_FALLBACK = [
+              "@cf/openai/gpt-oss-120b",
+              "@cf/openai/gpt-oss-20b",
+              "@cf/meta/llama-4-scout-17b-16e-instruct",
+              "@cf/zai-org/glm-4.7-flash",
+              "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+          ]
+
+          URLS = {
+              "groq": ("https://api.groq.com/openai/v1/models", "https://api.groq.com/openai/v1/chat/completions"),
+              "cerebras": ("https://api.cerebras.ai/v1/models", "https://api.cerebras.ai/v1/chat/completions"),
+              "mistral": ("https://api.mistral.ai/v1/models", "https://api.mistral.ai/v1/chat/completions"),
+              "openrouter": ("https://openrouter.ai/api/v1/models", "https://openrouter.ai/api/v1/chat/completions"),
+              "github": ("https://models.github.ai/catalog/models", "https://models.github.ai/inference/chat/completions"),
+          }
+          GEM_LIST = "https://generativelanguage.googleapis.com/v1beta/models?pageSize=200"
+          GEM_CHAT = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+
+          LOG = []
+
+
+          def log(*a):
+              line = " ".join(str(x) for x in a)
+              LOG.append(line)
+              print(line, flush=True)
+
+
+          def http(method, url, headers=None, body=None, timeout=70):
+              data = body.encode("utf-8") if isinstance(body, str) else body
+              req = urllib.request.Request(url, data=data, method=method, headers=headers or {})
+              try:
+                  with urllib.request.urlopen(req, timeout=timeout) as r:
+                      return r.status, r.read().decode("utf-8", "replace")
+              except urllib.error.HTTPError as e:
+                  return e.code, e.read().decode("utf-8", "replace")
+              except Exception as e:  # network error
+                  return 0, str(e)
+
+
+          def classify_probe(status, text):
+              t = text or ""
+              if status == 200:
+                  return "ok"
+              if status in (401, 403):
+                  return "badkey"
+              if status == 402 or re.search(r"limit:\s*0\b|billing[^.]*required|requires? (a )?(paid|billing)|insufficient[_ ]?(quota|funds)", t, re.I):
+                  return "drop"
+              if status in (429, 500, 502, 503, 504, 0):
+                  return "maybe"
+              return "drop"
+
+
+          def rank_ids(provider, ids):
+              pats = RANK.get(provider, [])
+              scored = []
+              for i in ids:
+                  if EXCL.search(i):
+                      continue
+                  k = next((n for n, p in enumerate(pats) if re.search(p, i, re.I)), None)
+                  if k is None:
+                      continue
+                  scored.append((k, i))
+              scored.sort(key=lambda x: (x[0], x[1]))
+              out = []
+              for _, i in scored:
+                  if i not in out:
+                      out.append(i)
+              return out
+
+
+          def rank_gemini(names):
+              items = []
+              for n in names:
+                  m = re.match(r"^gemini-(\d+(?:\.\d+)?)-(flash|pro)(-preview)?$", n)
+                  if not m or EXCL.search(n):
+                      continue
+                  ver = float(m.group(1))
+                  kind = 0 if m.group(2) == "flash" else 1
+                  items.append((kind, -ver, 1 if m.group(3) else 0, n))
+              items.sort()
+              out = [x[3] for x in items]
+              for extra in ("gemini-flash-latest", "gemini-2.5-flash", "gemini-2.5-flash-lite"):
+                  if extra in names and extra not in out:
+                      out.append(extra)
+              return out
+
+
+          def probe_openai(url, key, model, extra=None):
+              h = {"Content-Type": "application/json", "Authorization": "Bearer " + key}
+              h.update(extra or {})
+              body = json.dumps({"model": model, "messages": [{"role": "user", "content": "Reply with the single word OK"}], "max_tokens": 200})
+              st, tx = http("POST", url, h, body)
+              return classify_probe(st, tx), st, tx[:120].replace("\n", " ")
+
+
+          def pick_working(label, candidates, probe, keep=4, limit=7, pause=2.0):
+              good, maybe = [], []
+              tried = 0
+              for m in candidates:
+                  if tried >= limit or len(good) >= keep:
+                      break
+                  tried += 1
+                  res, st, tx = probe(m)
+                  log("  %s %s -> %s (%s) %s" % (label, m, res, st, "" if res == "ok" else tx[:70]))
+                  if res == "badkey":
+                      log("  ! %s: المفتاح مرفوض (%s)" % (label, st))
+                      return None
+                  if res == "ok":
+                      good.append(m)
+                  elif res == "maybe":
+                      maybe.append(m)
+                  time.sleep(pause)
+              final = good + [m for m in maybe if m not in good]
+              return final[: max(keep, 1)] if final else []
+
+
+          def do_gemini(key, out):
+              st, tx = http("GET", GEM_LIST, {"x-goog-api-key": key})
+              if st != 200:
+                  log("  gemini list failed:", st, tx[:100])
+                  return
+              names = []
+              for m in json.loads(tx).get("models", []):
+                  if "generateContent" in m.get("supportedGenerationMethods", []):
+                      names.append(m["name"].replace("models/", ""))
+              cand = rank_gemini(names)
+              log("  gemini candidates:", ", ".join(cand[:8]))
+              res = pick_working("gemini", cand, lambda m: probe_openai(GEM_CHAT, key, m), keep=4, limit=7, pause=4)
+              if res:
+                  out["GEMINI_MODELS"] = ",".join(res)
+
+
+          def list_ids(provider, key):
+              lst, _ = URLS[provider]
+              headers = {"Authorization": "Bearer " + key}
+              if provider == "github":
+                  headers["Accept"] = "application/vnd.github+json"
+                  headers["X-GitHub-Api-Version"] = "2022-11-28"
+              st, tx = http("GET", lst, headers)
+              if st != 200:
+                  log("  %s list failed: %s %s" % (provider, st, tx[:100]))
+                  return None
+              try:
+                  j = json.loads(tx)
+              except Exception:
+                  return None
+              items = j if isinstance(j, list) else j.get("data", j.get("models", []))
+              ids = []
+              for it in items:
+                  if isinstance(it, str):
+                      ids.append(it)
+                      continue
+                  i = it.get("id") or it.get("name")
+                  if not i:
+                      continue
+                  outs = it.get("supported_output_modalities")
+                  if outs is not None and "text" not in outs:
+                      continue
+                  caps = it.get("capabilities")
+                  if provider == "mistral" and isinstance(caps, dict) and caps.get("completion_chat") is False:
+                      continue
+                  if provider == "openrouter" and not str(i).endswith(":free"):
+                      continue
+                  ids.append(i)
+              return ids
+
+
+          def do_openai_compat(provider, key, name, out):
+              ids = list_ids(provider, key)
+              if ids is None:
+                  return
+              cand = rank_ids(provider, ids)
+              log("  %s: %d models listed, %d ranked" % (provider, len(ids), len(cand)))
+              extra = {"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"} if provider == "github" else None
+              res = pick_working(provider, cand, lambda m: probe_openai(URLS[provider][1], key, m, extra), keep=4, limit=6, pause=3)
+              if res:
+                  out[name] = ",".join(res)
+
+
+          def cf_candidates(account, token):
+              cand = []
+              if account and token:
+                  url = "https://api.cloudflare.com/client/v4/accounts/%s/ai/models/search?task=Text%%20Generation&per_page=100" % account
+                  st, tx = http("GET", url, {"Authorization": "Bearer " + token})
+                  if st == 200:
+                      try:
+                          for it in json.loads(tx).get("result", []):
+                              n = it.get("name")
+                              if n:
+                                  cand.append(n)
+                          log("  cf: %d text models discovered via API" % len(cand))
+                      except Exception:
+                          pass
+                  else:
+                      log("  cf: model search not allowed with this token (%s), using the built-in list" % st)
+              ranked = rank_ids("cf", cand) if cand else []
+              for n in CF_FALLBACK:
+                  if n not in ranked:
+                      ranked.append(n)
+              return ranked
+
+
+          def do_cf(worker, app_token, account, cf_token, out):
+              cand = cf_candidates(account, cf_token)
+              good = []
+              for i in range(0, min(len(cand), 12), 3):
+                  chunk = cand[i : i + 3]
+                  st, tx = http("POST", worker + "/api/cfprobe", {"Content-Type": "application/json", "X-CHAD-Key": app_token}, json.dumps({"models": chunk}), timeout=200)
+                  try:
+                      res = json.loads(tx.strip())
+                  except Exception:
+                      log("  cf probe failed:", st, tx[:100])
+                      continue
+                  for r in res.get("results", []):
+                      log("  cf %s -> %s %sms %s" % (r.get("model"), "ok" if r.get("ok") else "fail", r.get("ms"), r.get("error", "")[:60]))
+                      if r.get("ok"):
+                          good.append(r["model"])
+                  if len(good) >= 6:
+                      break
+              good = sorted(good, key=lambda m: next((n for n, p in enumerate(RANK["cf"]) if re.search(p, m, re.I)), 99))
+              if good:
+                  out["CF_MODELS"] = ",".join(good[:6])
+
+
+          def selftest():
+              assert rank_ids("groq", ["whisper-large-v3", "llama-3.1-8b-instant", "openai/gpt-oss-120b", "llama-3.3-70b-versatile"])[:2] == ["openai/gpt-oss-120b", "llama-3.3-70b-versatile"]
+              assert rank_ids("openrouter", ["a/b:free", "qwen/qwen3-coder:free", "openai/gpt-oss-120b:free"])[0] == "qwen/qwen3-coder:free"
+              g = rank_gemini(["gemini-2.5-pro", "gemini-3.5-flash", "gemini-3.1-flash-lite", "gemini-3-flash-preview", "gemini-2.5-flash", "gemini-3.7-flash", "gemini-2.5-flash-image", "gemini-2.5-flash-preview-tts"])
+              assert g[0] == "gemini-3.7-flash" and "gemini-2.5-flash-image" not in g and g[-1] == "gemini-2.5-pro", g
+              assert classify_probe(429, "limit: 0") == "drop" and classify_probe(429, "slow down") == "maybe"
+              assert classify_probe(200, "") == "ok" and classify_probe(401, "") == "badkey" and classify_probe(503, "") == "maybe"
+              gh = rank_ids("github", ["openai/gpt-4.1-mini", "openai/gpt-4.1", "openai/text-embedding-3-large", "meta/Llama-3.3-70B-Instruct", "openai/gpt-5"])
+              assert gh[0] == "openai/gpt-5" and gh[1] == "openai/gpt-4.1" and not any("embed" in x for x in gh), gh
+              calls = []
+
+              def fake_probe(m):
+                  calls.append(m)
+                  return ("ok", 200, "") if m != "b" else ("drop", 404, "gone")
+
+              r = pick_working("t", ["a", "b", "c", "d", "e", "f"], fake_probe, keep=3, limit=6, pause=0)
+              assert r == ["a", "c", "d"], r
+              print("doctor selftest OK")
+
+
+          def main():
+              if "--selftest" in sys.argv:
+                  selftest()
+                  return
+              out = {}
+              env = os.environ.get
+              log("== CHAD model doctor")
+              if env("GEMINI_API_KEY"):
+                  log("-- Gemini")
+                  do_gemini(env("GEMINI_API_KEY"), out)
+              for prov, key_env, name in (("github", "GH_MODELS_TOKEN", "GH_MODELS"), ("groq", "GROQ_API_KEY", "GROQ_MODELS"), ("cerebras", "CEREBRAS_API_KEY", "CEREBRAS_MODELS"), ("mistral", "MISTRAL_API_KEY", "MISTRAL_MODELS"), ("openrouter", "OPENROUTER_API_KEY", "OPENROUTER_MODELS")):
+                  if env(key_env):
+                      log("-- " + prov)
+                      do_openai_compat(prov, env(key_env), name, out)
+                  else:
+                      log("-- %s: لا يوجد مفتاح (تخطي)" % prov)
+              if env("WORKER_URL") and env("APP_TOKEN"):
+                  log("-- Cloudflare Workers AI (عبر الخادم)")
+                  do_cf(env("WORKER_URL").rstrip("/"), env("APP_TOKEN"), env("CLOUDFLARE_ACCOUNT_ID"), env("CLOUDFLARE_API_TOKEN"), out)
+              with open("models.env", "w", encoding="utf-8") as f:
+                  for k, v in out.items():
+                      f.write("%s=%s\n" % (k, v))
+              log("== النتيجة:")
+              for k, v in out.items():
+                  log("  %s = %s" % (k, v))
+              summ = env("GITHUB_STEP_SUMMARY")
+              if summ:
+                  with open(summ, "a", encoding="utf-8") as f:
+                      f.write("## CHAD model doctor\n\n```\n" + "\n".join(LOG) + "\n```\n")
+
+
+          if __name__ == "__main__":
+              main()
+          EOF_DOCTOR
+          cat > .github/scripts/patch_worker.py <<'EOF_PW'
+          # يعدّل entry.js و maint.js (آمن ومتكرر): مسار cfprobe، حالة التحديث الذاتي، وربط طبيب المزودين
+          import sys
+
+          def patch_entry(path):
+              s = open(path, encoding="utf-8").read()
+              if "handleCfProbe" in s:
+                  print("entry: cfprobe already present")
+              else:
+                  a = 'import base from "./index.js";'
+                  assert a in s, "import anchor not found in entry.js"
+                  s = s.replace(a, a + '\nimport { handleCfProbe } from "./cfprobe.js";', 1)
+                  b = 'if (u.pathname === "/api/providers") {'
+                  assert b in s, "providers route anchor not found in entry.js"
+                  route = ('if (u.pathname === "/api/cfprobe" && req.method === "POST") {\n'
+                           '  let cb = {};\n'
+                           '  try { cb = await req.json(); } catch (e) {}\n'
+                           '  return (typeof streamJson === "function") ? streamJson(ctx, function () { return handleCfProbe(cb, env); }) : J(await handleCfProbe(cb, env), 200);\n'
+                           '}\n')
+                  s = s.replace(b, route + b, 1)
+                  open(path, "w", encoding="utf-8").write(s)
+                  print("entry: cfprobe added")
+
+          def patch_maint(path):
+              s = open(path, encoding="utf-8").read()
+              changed = False
+              if 'doctor: "doctor.yml"' not in s:
+                  assert 'doctor: "setup-android-23.yml",' in s, "doctor flow line not found in maint.js"
+                  s = s.replace('doctor: "setup-android-23.yml",', 'doctor: "doctor.yml",', 1)
+                  changed = True
+              if '"selfstatus"' not in s:
+                  a = 'const exp = meR.headers.get("github-authentication-token-expiration");'
+                  assert a in s, "status anchor not found in maint.js"
+                  block = '''if (action === "selfstatus") {
+                  const one = async function (file) {
+                    try {
+                      const rr = await fetch(GH + "/repos/" + login + "/" + repo + "/actions/workflows/" + file + "/runs?per_page=1", { headers: hdr(env) });
+                      if (!rr.ok) return null;
+                      const jj = await rr.json();
+                      const x = (jj.workflow_runs || [])[0];
+                      return x ? { status: x.status, conclusion: x.conclusion, at: x.created_at, url: x.html_url } : null;
+                    } catch (e) {
+                      return null;
+                    }
+                  };
+                  let art = null;
+                  try {
+                    const ar = await fetch(GH + "/repos/" + login + "/" + repo + "/actions/artifacts?name=CHAD-signed&per_page=3", { headers: hdr(env) });
+                    if (ar.ok) {
+                      const aj = await ar.json();
+                      const y = (aj.artifacts || []).filter(function (q) { return !q.expired; })[0];
+                      if (y) art = { id: y.id, at: y.created_at, size: y.size_in_bytes };
+                    }
+                  } catch (e) {}
+                  return { success: true, build: await one("android-build.yml"), sign: await one("sign-chad.yml"), artifact: art, now: new Date().toISOString() };
+                }
+
+                '''
+                  s = s.replace(a, block + a, 1)
+                  changed = True
+              if changed:
+                  open(path, "w", encoding="utf-8").write(s)
+                  print("maint: patched")
+              else:
+                  print("maint: already patched")
+
+          if __name__ == "__main__":
+              patch_entry(sys.argv[1])
+              if len(sys.argv) > 2:
+                  patch_maint(sys.argv[2])
+          EOF_PW
+          cat > .github/workflows/doctor.yml <<'EOF_DOCYML'
+          name: CHAD Model Doctor
+          on:
+            workflow_dispatch:
+            schedule:
+              - cron: "0 5 * * 1"
+          permissions:
+            contents: read
+          jobs:
+            doctor:
+              runs-on: ubuntu-latest
+              steps:
+                - uses: actions/checkout@v4
+
+                - name: Discover and probe free models
+                  env:
+                    GEMINI_API_KEY: @@{ secrets.GEMINI_API_KEY }}
+                    GH_MODELS_TOKEN: @@{ secrets.GH_MODELS_TOKEN }}
+                    GROQ_API_KEY: @@{ secrets.GROQ_API_KEY }}
+                    CEREBRAS_API_KEY: @@{ secrets.CEREBRAS_API_KEY }}
+                    MISTRAL_API_KEY: @@{ secrets.MISTRAL_API_KEY }}
+                    OPENROUTER_API_KEY: @@{ secrets.OPENROUTER_API_KEY }}
+                    CLOUDFLARE_API_TOKEN: @@{ secrets.CLOUDFLARE_API_TOKEN }}
+                    CLOUDFLARE_ACCOUNT_ID: @@{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+                    APP_TOKEN: @@{ secrets.APP_TOKEN }}
+                    WORKER_URL: https://chad-brain.issamfhd6.workers.dev
+                  run: python3 .github/scripts/doctor.py
+
+                - name: Store results and keys in the worker
+                  env:
+                    CLOUDFLARE_API_TOKEN: @@{ secrets.CLOUDFLARE_API_TOKEN }}
+                    CLOUDFLARE_ACCOUNT_ID: @@{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+                    GEMINI_API_KEY: @@{ secrets.GEMINI_API_KEY }}
+                    GH_MODELS_TOKEN: @@{ secrets.GH_MODELS_TOKEN }}
+                    GROQ_API_KEY: @@{ secrets.GROQ_API_KEY }}
+                    CEREBRAS_API_KEY: @@{ secrets.CEREBRAS_API_KEY }}
+                    MISTRAL_API_KEY: @@{ secrets.MISTRAL_API_KEY }}
+                    OPENROUTER_API_KEY: @@{ secrets.OPENROUTER_API_KEY }}
+                    HF_API_KEY: @@{ secrets.HF_API_KEY }}
+                  run: |
+                    if [ -f models.env ]; then
+                      while IFS='=' read -r K V; do
+                        if [ -n "$K" ] && [ -n "$V" ]; then
+                          printf '%s' "$V" | npx --yes wrangler secret put "$K"
+                        fi
+                      done < models.env
+                    else
+                      echo "no models.env, nothing to store"
+                    fi
+                    for N in GEMINI_API_KEY GH_MODELS_TOKEN GROQ_API_KEY CEREBRAS_API_KEY MISTRAL_API_KEY OPENROUTER_API_KEY HF_API_KEY; do
+                      V="${!N}"
+                      if [ -n "$V" ]; then
+                        printf '%s' "$V" | npx --yes wrangler secret put "$N"
+                      fi
+                    done
+          EOF_DOCYML
+          sed -i 's/@@{/\x24{{/g' .github/workflows/doctor.yml
+          grep -c 'secrets.GEMINI_API_KEY' .github/workflows/doctor.yml
+
+      - name: "Patch entry.js and maint.js"
+        run: |
+          python3 .github/scripts/patch_worker.py worker/entry.js worker/maint.js
+          grep -n 'cfprobe\|handleCfProbe' worker/entry.js | head
+          grep -n 'selfstatus\|doctor' worker/maint.js | head
+
+      - name: "Offline checks (nothing is deployed if one fails)"
+        run: |
+          rm -rf /tmp/chk && mkdir -p /tmp/chk/worker /tmp/chk/test
+          cp worker/*.js /tmp/chk/worker/
+          echo '{"type":"module"}' > /tmp/chk/package.json
+          echo '{"type":"module"}' > /tmp/chk/worker/package.json
+          for f in worker/*.js; do
+            cp "$f" /tmp/syntax.mjs
+            node --check /tmp/syntax.mjs || { echo "❌ syntax error in $f"; exit 1; }
+          done
+          echo "syntax ok for all worker files"
+          cd /tmp/chk
+          node --input-type=module -e "await import('/tmp/chk/worker/agents.js'); await import('/tmp/chk/worker/entry.js'); console.log('✅ imports resolve (agents.js and entry.js)')"
+          cat > /tmp/chk/test/t_providers.mjs <<'EOF_T1'
+          import { chatFailover, candidates, providerStatus, resetProviderState, cfExtract } from "../worker/providers.js";
+          function fail(m) { console.error("FAIL: " + m); process.exit(1); }
+          const calls = [];
+          let script = {};
+          globalThis.fetch = async function (url, init) {
+            const u = String(url);
+            const body = JSON.parse(init.body);
+            calls.push(u.split("/")[2] + "|" + body.model);
+            const key = u.split("/")[2] + "|" + body.model;
+            const s = script[key] || script[u.split("/")[2]] || { status: 200 };
+            if (s.status !== 200) return new Response(s.msg || "err", { status: s.status });
+            return new Response(JSON.stringify({ choices: [{ message: { content: "ok from " + key } }] }), { status: 200 });
+          };
+
+          // 1) only Gemini key + CF binding: gemini first, then cf
+          const envA = { GEMINI_API_KEY: "k", AI: { run: async function (m) { return { response: "cf " + m }; } } };
+          let c = candidates(envA, { role: "code" }).map(function (x) { return x.id; });
+          if (c[0].indexOf("gemini:") !== 0) fail("gemini should lead: " + c.join());
+          if (c.indexOf("pollinations") !== c.length - 1) fail("pollinations must be last");
+
+          // 2) all keys: role order for code vs chat
+          const envB = { GEMINI_API_KEY: "k", GH_MODELS_TOKEN: "t", GROQ_API_KEY: "g", CEREBRAS_API_KEY: "c", MISTRAL_API_KEY: "m", OPENROUTER_API_KEY: "o", HF_API_KEY: "h", AI: { run: async function () { return { response: "x" }; } }, CF_MODELS: "@cf/meta/llama-3.3-70b-instruct-fp8-fast,@cf/qwen/qwen2.5-coder-32b-instruct" };
+          const prov = function (e, role) { const seen = []; candidates(e, { role: role }).forEach(function (x) { if (seen.indexOf(x.provider) < 0) seen.push(x.provider); }); return seen; };
+          const codeOrder = prov(envB, "code").join(">");
+          const chatOrder = prov(envB, "chat").join(">");
+          if (codeOrder !== "gemini>github>mistral>cerebras>groq>openrouter>hf>cf>pollinations") fail("code order " + codeOrder);
+          if (chatOrder.indexOf("gemini>groq") !== 0) fail("chat order " + chatOrder);
+          const cfCode = candidates(envB, { role: "code" }).filter(function (x) { return x.provider === "cf"; }).map(function (x) { return x.model; });
+          if (cfCode[0].indexOf("coder") < 0) fail("coder model should lead for code role: " + cfCode.join());
+          if (prov(envB, "vision").join(">").indexOf("gemini>github>cf") !== 0) fail("vision order");
+
+          // 3) failover: gemini 429 -> next provider, state remembered
+          resetProviderState();
+          script = { "generativelanguage.googleapis.com": { status: 429, msg: "quota" } };
+          const r1 = await chatFailover({ GEMINI_API_KEY: "k", GROQ_API_KEY: "g" }, [{ role: "user", content: "hi" }], { role: "chat" });
+          if (r1.provider.indexOf("groq:") !== 0) fail("should fall to groq, got " + r1.provider);
+          if (r1.tried.length < 1) fail("tried list empty");
+          const st = providerStatus({ GEMINI_API_KEY: "k", GROQ_API_KEY: "g" }).filter(function (x) { return x.id.indexOf("gemini") === 0; });
+          if (!st.length || st[0].status !== "معطّل مؤقتاً") fail("dead state not recorded");
+          if (r1.notice.indexOf("Gemini") < 0 || r1.notice.indexOf("Groq") < 0) fail("switch notice missing: " + r1.notice);
+
+          // 4) vision uses only vision providers; images are flattened for non-vision
+          resetProviderState();
+          script = {};
+          calls.length = 0;
+          const msgs = [{ role: "user", content: [{ type: "text", text: "what" }, { type: "image_url", image_url: { url: "data:image/png;base64,AA" } }] }];
+          const r2 = await chatFailover({ GROQ_API_KEY: "g", GEMINI_API_KEY: "k" }, msgs, {});
+          if (r2.provider.indexOf("gemini:") !== 0) fail("vision should use gemini: " + r2.provider);
+
+          // 5) cfExtract shapes
+          if (cfExtract({ response: "a" }) !== "a") fail("cf response");
+          if (cfExtract({ choices: [{ message: { content: "b" } }] }) !== "b") fail("cf choices");
+          if (cfExtract({ output: [{ content: [{ text: "c" }] }] }) !== "c") fail("cf output");
+          if (cfExtract({ result: { response: "d" } }) !== "d") fail("cf result");
+
+          // 6) nothing configured -> pollinations only, and a clear error when it fails too
+          resetProviderState();
+          script = { "text.pollinations.ai": { status: 402, msg: "pay" } };
+          let threw = false;
+          try { await chatFailover({}, [{ role: "user", content: "x" }], {}); } catch (e) { threw = String(e.message).indexOf("كل المزودين") === 0; }
+          if (!threw) fail("expected Arabic error when all fail");
+          // 7) paid / subscription detection and notice
+          resetProviderState();
+          script = { "generativelanguage.googleapis.com": { status: 429, msg: "You exceeded your current quota. Quota exceeded for metric: free_tier_requests, limit: 0" } };
+          const r7 = await chatFailover({ GEMINI_API_KEY: "k", GROQ_API_KEY: "g" }, [{ role: "user", content: "hi" }], {});
+          if (r7.switched.length !== 1 || r7.switched[0].kind !== "paid") fail("limit:0 must be treated as paid-only: " + JSON.stringify(r7.switched));
+          if (r7.notice.indexOf("💳") < 0 || r7.notice.indexOf("Groq") < 0) fail("paid notice text: " + r7.notice);
+          const st7 = providerStatus({ GEMINI_API_KEY: "k", GROQ_API_KEY: "g" }).filter(function (x) { return x.id.indexOf("gemini") === 0; })[0];
+          if (st7.status !== "يتطلب اشتراكاً") fail("status label for paid: " + st7.status);
+          // second request: gemini is skipped silently (no repeated banner)
+          const r8 = await chatFailover({ GEMINI_API_KEY: "k", GROQ_API_KEY: "g" }, [{ role: "user", content: "hi" }], {});
+          if (r8.notice !== "") fail("no repeated banner expected, got: " + r8.notice);
+          // 402 and 401
+          resetProviderState();
+          script = { "api.groq.com": { status: 401, msg: "bad key" } };
+          const r9 = await chatFailover({ GROQ_API_KEY: "g", AI: { run: async function () { return { response: "cf ok" }; } } }, [{ role: "user", content: "hi" }], {});
+          if (r9.provider.indexOf("cf:") !== 0 || r9.notice.indexOf("💳") < 0) fail("auth failure should fall to cf with notice: " + r9.provider + " " + r9.notice);
+          // transient 503 must not produce a scary notice
+          resetProviderState();
+          script = { "generativelanguage.googleapis.com": { status: 503, msg: "high demand" } };
+          const r10 = await chatFailover({ GEMINI_API_KEY: "k", GROQ_API_KEY: "g" }, [{ role: "user", content: "hi" }], {});
+          if (r10.notice !== "") fail("transient errors should be silent: " + r10.notice);
+          console.log("providers: TEST OK");
+          EOF_T1
+          cat > /tmp/chk/test/t_router.mjs <<'EOF_T2'
+          import { routeIntent } from "../worker/router.js";
+          function fail(m) { console.error("FAIL: " + m); process.exit(1); }
+          const cases = [
+            ["ارسم مخطط بيت 3 غرف نوم مساحة 150 متر", {}, "ARCH_ENGINEER"],
+            ["أريد تمديدات الكهرباء والصرف الصحي لشقة", {}, "ARCH_ENGINEER"],
+            ["تصميم فيلا من طابقين", {}, "ARCH_ENGINEER"],
+            ["ولّد صورة لقطة بيضاء على كرسي", {}, "TOOL_IMAGE"],
+            ["اعمل لي شعار لمطعم", {}, "TOOL_IMAGE"],
+            ["اقرأ هذا النص بصوت عربي", {}, "TOOL_TTS"],
+            ["ولد فيديو لقطة تقفز", {}, "TOOL_VIDEO"],
+            ["أضف شاشة إعدادات للتطبيق", { hasProject: true }, "PACKAGER_AGENT"],
+            ["اعمل لي تطبيق قائمة مهام", {}, "PACKAGER_AGENT"],
+            ["لدي خطأ Unresolved reference في الكود", {}, "QA_AGENT"],
+            ["كيف أنشر الـ worker على cloudflare", {}, "DEPLOY_AGENT"],
+            ["اشرح لي ViewModel", {}, "ANDROID_ARCHITECT"],
+            ["صمم واجهة تطبيق للتسوق", {}, "PACKAGER_AGENT"]
+          ];
+          cases.forEach(function (c) {
+            const r = routeIntent(c[0], c[1]);
+            if (r.route !== c[2]) fail("'" + c[0] + "' -> " + r.route + " expected " + c[2]);
+          });
+          console.log("router: TEST OK (" + cases.length + " cases)");
+          EOF_T2
+          cat > /tmp/chk/test/t_flutter.mjs <<'EOF_T3'
+          import { isFlutterProject, buildFlutterPackage, FLUTTER_WF } from "../worker/flutter.js";
+          function fail(m) { console.error("FAIL: " + m); process.exit(1); }
+          globalThis.fetch = async function () { return new Response("{}", { status: 500 }); };
+          const ex = [
+            { path: "pubspec.yaml", content: "name: nafha\ndescription: perfumes\ndependencies:\n  flutter:\n    sdk: flutter\n" },
+            { path: "lib/main.dart", content: "import 'package:flutter/material.dart';\nvoid main() => runApp(const App());\nclass App extends StatelessWidget { const App({super.key}); @override Widget build(BuildContext c) => const MaterialApp(); }\n" },
+            { path: "assets/perfumes.json", content: "[]" }
+          ];
+          if (!isFlutterProject(ex)) fail("flutter detection");
+          if (isFlutterProject([{ path: "app/build.gradle", content: "x" }])) fail("android must not be flutter");
+          const model = "تمت الإضافة\n=== FILE: lib/screens/detail.dart ===\nimport 'package:flutter/material.dart';\nclass Detail extends StatelessWidget { const Detail({super.key}); @override Widget build(BuildContext c) { return const Text('عطر ${1+1}'); } }\n=== END ===\n=== FILE: android/build.gradle ===\nclassic\n=== END ===\n=== FILE: pubspec.yaml ===\nname: other\ndependencies:\n  flutter:\n    sdk: flutter\n=== END ===\nملاحظة";
+          const r = await buildFlutterPackage({}, model, "x", "أضف شاشة", ex);
+          if (!r.files.some(function (f) { return f.path === "lib/screens/detail.dart"; })) fail("new dart file missing");
+          if (r.files.some(function (f) { return f.path === "android/build.gradle"; })) fail("root gradle must be rejected");
+          const ps = r.files.filter(function (f) { return f.path === "pubspec.yaml"; })[0];
+          if (ps.content.indexOf("name: nafha") < 0) fail("unsafe pubspec change must be rejected");
+          if (!r.files.some(function (f) { return f.path === ".github/workflows/build.yml"; })) fail("flutter workflow missing");
+          if (!r.files.some(function (f) { return f.path === "assets/perfumes.json"; })) fail("existing assets must be kept");
+          if (FLUTTER_WF.indexOf("flutter build apk") < 0) fail("wf content");
+          const none = await buildFlutterPackage({}, "هذا شرح فقط", "x", "اشرح", ex);
+          if (none.files.length !== 0) fail("explain-only must not return files");
+          console.log("flutter: TEST OK");
+          EOF_T3
+          cat > /tmp/chk/test/t_publish.mjs <<'EOF_T4'
+          import { handlePublish } from "../worker/publish.js";
+          import { handleCfProbe } from "../worker/cfprobe.js";
+          function fail(m) { console.error("FAIL: " + m); process.exit(1); }
+          const log = [];
+          let treeBody = null;
+          globalThis.fetch = async function (url, init) {
+            const u = String(url).replace("https://api.github.com", "");
+            const m = (init && init.method) || "GET";
+            log.push(m + " " + u);
+            if (m === "GET" && u === "/user") return new Response(JSON.stringify({ login: "u" }), { status: 200 });
+            if (m === "POST" && u === "/user/repos") return new Response(JSON.stringify({ name: "chad-app-x", default_branch: "main" }), { status: 200 });
+            if (u.indexOf("/git/ref/") >= 0) return new Response(JSON.stringify({ object: { sha: "s1" } }), { status: 200 });
+            if (m === "GET" && u.indexOf("/git/commits/") >= 0) return new Response(JSON.stringify({ tree: { sha: "t1" } }), { status: 200 });
+            if (u.endsWith("/git/blobs")) return new Response(JSON.stringify({ sha: "blob" + log.length }), { status: 200 });
+            if (u.endsWith("/git/trees")) { treeBody = JSON.parse(init.body); return new Response(JSON.stringify({ sha: "t2" }), { status: 200 }); }
+            if (m === "POST" && u.endsWith("/git/commits")) return new Response(JSON.stringify({ sha: "c2" }), { status: 200 });
+            if (m === "PATCH") return new Response("{}", { status: 200 });
+            return new Response("{}", { status: 404 });
+          };
+          const files = [{ path: "lib/main.dart", content: "void main(){}" }, { path: "pubspec.yaml", content: "name: x" }];
+          const bin = [{ path: "assets/a.png", b64: "iVBORw0KGgo=" }, { path: "../evil.png", b64: "AAAA" }, { path: "assets/b.png", b64: "bad data!!" }, { path: "assets/c.png", b64: "AAAA" }];
+          const r = await handlePublish({ name: "t", files: files, binary: bin }, { GH_PUBLISH_TOKEN: "t" });
+          if (!r.success || r.binary !== 2 || r.files !== 2) fail("publish result " + JSON.stringify(r));
+          const withSha = treeBody.tree.filter(function (e) { return e.sha; });
+          if (withSha.length !== 2 || treeBody.tree.length !== 4) fail("tree entries " + JSON.stringify(treeBody.tree.map(function (e) { return e.path + (e.sha ? "#" : ""); })));
+          const blobCalls = log.filter(function (x) { return x.indexOf("/git/blobs") > 0; }).length;
+          if (blobCalls !== 2) fail("blob calls " + blobCalls);
+          const r2 = await handlePublish({ files: files }, {});
+          if (r2.success !== false) fail("missing token");
+
+          const env = { AI: { run: async function (m) { if (m.indexOf("bad") >= 0) throw new Error("model gone"); return { response: "OK" }; } } };
+          const p = await handleCfProbe({ models: ["@cf/a/good", "@cf/a/bad", "evil;rm", "@cf/b/good2", "@cf/c/x", "@cf/d/y"] }, env);
+          if (!p.success || p.results.length !== 4 || p.results[0].ok !== true || p.results[1].ok !== false) fail("cfprobe " + JSON.stringify(p));
+          console.log("publish+cfprobe: TEST OK (publish used " + log.length + " GitHub calls)");
+          EOF_T4
+          cd /tmp/chk/test
+          for t in t_providers t_router t_flutter t_publish; do node $t.mjs || exit 1; done
+          cd "$GITHUB_WORKSPACE"
+          python3 .github/scripts/doctor.py --selftest
+
+      - name: "Commit"
+        run: |
+          git config user.name "chad-bot"
+          git config user.email "bot@users.noreply.github.com"
+          git add worker .github
+          git commit -m "Phase 11: providers v3, auto router, Flutter, model doctor" || echo "nothing to commit"
+          git pull --rebase --autostash origin main
+          git push origin HEAD:main
+
+      - name: "Deploy"
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+
+      - name: "Put optional AI keys"
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GH_MODELS_TOKEN: ${{ secrets.GH_MODELS_TOKEN }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          CEREBRAS_API_KEY: ${{ secrets.CEREBRAS_API_KEY }}
+          MISTRAL_API_KEY: ${{ secrets.MISTRAL_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          HF_API_KEY: ${{ secrets.HF_API_KEY }}
+        run: |
+          for N in GEMINI_API_KEY GH_MODELS_TOKEN GROQ_API_KEY CEREBRAS_API_KEY MISTRAL_API_KEY OPENROUTER_API_KEY HF_API_KEY; do
+            V="${!N}"
+            if [ -n "$V" ]; then
+              printf '%s' "$V" | npx --yes wrangler secret put "$N"
+            else
+              echo "skip $N (not set)"
+            fi
+          done
+
+      - name: "Smoke test"
+        env:
+          APP_TOKEN: ${{ secrets.APP_TOKEN }}
+        run: |
+          U=https://chad-brain.issamfhd6.workers.dev
+          sleep 15
+          H='-H Content-Type:application/json'
+          echo "== route: general question (auto)"
+          curl -s -m 150 -X POST $U/api/agent $H -H "X-CHAD-Key: $APP_TOKEN" -d '{"prompt":"اشرح ViewModel بسطر واحد"}' -o /tmp/a.json || true
+          jq -r '"success=\(.success) agent=\(.agent) routed=\(.routed) provider=\(.provider)"' /tmp/a.json || head -c 300 /tmp/a.json
+          jq -r '"switch notice: \(.notice)"' /tmp/a.json || true
+          echo "== route: image through the agent (auto)"
+          curl -s -m 150 -X POST $U/api/agent $H -H "X-CHAD-Key: $APP_TOKEN" -d '{"prompt":"ولّد صورة قطة بيضاء على كرسي أزرق"}' -o /tmp/b.json || true
+          jq -r '"success=\(.success) agent=\(.agent) provider=\(.provider) imageUrl=\((.imageUrl // "")[0:22]) len=\((.imageUrl // "") | length)"' /tmp/b.json || head -c 300 /tmp/b.json
+          echo "== route: speech through the agent (auto)"
+          curl -s -m 150 -X POST $U/api/agent $H -H "X-CHAD-Key: $APP_TOKEN" -d '{"prompt":"اقرأ بصوت عربي: «أهلاً بكم في تشاد»"}' -o /tmp/c.json || true
+          jq -r '"success=\(.success) provider=\(.provider) mime=\(.audioMime) b64len=\((.audioBase64 // "") | length)"' /tmp/c.json || head -c 300 /tmp/c.json
+          echo "== Flutter project goes to the packager"
+          jq -n '{prompt:"شرح المشروع وإضافة شاشة تفاصيل", project:[{path:"pubspec.yaml",content:"name: demo\ndependencies:\n  flutter:\n    sdk: flutter\n"},{path:"lib/main.dart",content:"import \u0027package:flutter/material.dart\u0027;\nvoid main() => runApp(const MaterialApp(home: Text(\u0027x\u0027)));\n"}]}' > /tmp/f.json
+          curl -s -m 170 -X POST $U/api/agent $H -H "X-CHAD-Key: $APP_TOKEN" --data-binary @/tmp/f.json -o /tmp/d.json || true
+          jq -r '"success=\(.success) agent=\(.agent) files=\([.files[]?.path] | join(", "))"' /tmp/d.json || head -c 300 /tmp/d.json
+          echo "== providers (order and state)"
+          curl -s -m 30 -H "X-CHAD-Key: $APP_TOKEN" $U/api/providers | jq -c '.providers[] | [.id, .status]' | head -n 14
+          echo "== stability"
+          sleep 20
+          A=$(curl -s -o /dev/null -w "%{http_code}" -H "X-CHAD-Key: $APP_TOKEN" $U/api/agent)
+          K=$(curl -s -o /dev/null -w "%{http_code}" $U/api/keystore)
+          echo "/api/agent = $A (expect 200), /api/keystore = $K (expect 403)" 
+
+      - name: "Start the model doctor (finds the best free models for every key you added)"
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GH_PUBLISH_TOKEN }}
+        run: |
+          sleep 5
+          gh workflow run doctor.yml --ref main
+          echo started
+
