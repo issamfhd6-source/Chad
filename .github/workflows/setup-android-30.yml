@@ -1,0 +1,2079 @@
+name: "App: new UI, logout, ZIP/Flutter, one-button update (setup-android-30)"
+on: workflow_dispatch
+permissions:
+  contents: write
+  actions: write
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    steps:
+      - name: "Checkout"
+        uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.GH_PUBLISH_TOKEN }}
+
+      - name: "Write the app files"
+        run: |
+          cat > app/src/main/java/com/chad/app/ChatUi.kt <<'EOF_UI'
+          package com.chad.app
+
+          import android.content.Context
+          import android.print.PrintAttributes
+          import android.print.PrintManager
+          import android.view.MotionEvent
+          import android.webkit.WebView
+          import android.webkit.WebViewClient
+          import android.widget.Toast
+          import androidx.compose.animation.core.Animatable
+          import androidx.compose.animation.core.LinearEasing
+          import androidx.compose.animation.core.RepeatMode
+          import androidx.compose.animation.core.StartOffset
+          import androidx.compose.animation.core.infiniteRepeatable
+          import androidx.compose.animation.core.rememberInfiniteTransition
+          import androidx.compose.animation.core.tween
+          import androidx.compose.foundation.background
+          import androidx.compose.foundation.clickable
+          import androidx.compose.foundation.horizontalScroll
+          import androidx.compose.foundation.layout.Arrangement
+          import androidx.compose.foundation.layout.Box
+          import androidx.compose.foundation.layout.Column
+          import androidx.compose.foundation.layout.Row
+          import androidx.compose.foundation.layout.Spacer
+          import androidx.compose.foundation.layout.fillMaxSize
+          import androidx.compose.foundation.layout.fillMaxWidth
+          import androidx.compose.foundation.layout.height
+          import androidx.compose.foundation.layout.padding
+          import androidx.compose.foundation.layout.size
+          import androidx.compose.foundation.layout.width
+          import androidx.compose.foundation.layout.widthIn
+          import androidx.compose.foundation.rememberScrollState
+          import androidx.compose.foundation.shape.CircleShape
+          import androidx.compose.foundation.shape.RoundedCornerShape
+          import androidx.compose.foundation.text.selection.SelectionContainer
+          import androidx.compose.material3.Text
+          import androidx.compose.runtime.Composable
+          import androidx.compose.runtime.LaunchedEffect
+          import androidx.compose.runtime.getValue
+          import androidx.compose.runtime.mutableStateOf
+          import androidx.compose.runtime.remember
+          import androidx.compose.runtime.setValue
+          import androidx.compose.ui.Alignment
+          import androidx.compose.ui.Modifier
+          import androidx.compose.ui.draw.alpha
+          import androidx.compose.ui.draw.clip
+          import androidx.compose.ui.graphics.Color
+          import androidx.compose.ui.graphics.graphicsLayer
+          import androidx.compose.ui.platform.LocalClipboardManager
+          import androidx.compose.ui.platform.LocalContext
+          import androidx.compose.ui.text.AnnotatedString
+          import androidx.compose.ui.text.SpanStyle
+          import androidx.compose.ui.text.TextStyle
+          import androidx.compose.ui.text.buildAnnotatedString
+          import androidx.compose.ui.text.font.FontFamily
+          import androidx.compose.ui.text.font.FontStyle
+          import androidx.compose.ui.text.font.FontWeight
+          import androidx.compose.ui.text.style.TextDecoration
+          import androidx.compose.ui.text.style.TextDirection
+          import androidx.compose.ui.text.withStyle
+          import androidx.compose.ui.unit.dp
+          import androidx.compose.ui.unit.sp
+          import androidx.compose.ui.viewinterop.AndroidView
+          import androidx.compose.ui.window.Dialog
+          import androidx.compose.ui.window.DialogProperties
+          import java.io.File
+          import java.text.SimpleDateFormat
+          import java.util.Date
+          import java.util.Locale
+
+          internal data class CcMsg(
+              val role: String,
+              val text: String,
+              val meta: String = "",
+              val ts: Long = System.currentTimeMillis(),
+              val pkg: String = "",
+              val media: String = ""
+          )
+
+          internal class CcPal(
+              val dark: Boolean,
+              val bgTop: Color,
+              val bgBottom: Color,
+              val headA: Color,
+              val headB: Color,
+              val me: Color,
+              val bot: Color,
+              val text: Color,
+              val meta: Color,
+              val codeBg: Color,
+              val codeText: Color,
+              val chip: Color,
+              val chipOn: Color,
+              val chipText: Color,
+              val chipTextOn: Color,
+              val input: Color,
+              val accent: Color,
+              val accent2: Color,
+              val note: Color
+          )
+
+          internal val CcLight = CcPal(
+              dark = false,
+              bgTop = Color(0xFFEFE7DD),
+              bgBottom = Color(0xFFE3DBD0),
+              headA = Color(0xFF075E54),
+              headB = Color(0xFF0E8C77),
+              me = Color(0xFFD9FDD3),
+              bot = Color(0xFFFFFFFF),
+              text = Color(0xFF111B21),
+              meta = Color(0xFF667781),
+              codeBg = Color(0xFF1F2C34),
+              codeText = Color(0xFFE6EDF3),
+              chip = Color(0xFFFFFFFF),
+              chipOn = Color(0xFFD9FDD3),
+              chipText = Color(0xFF54656F),
+              chipTextOn = Color(0xFF005C4B),
+              input = Color(0xFFFFFFFF),
+              accent = Color(0xFF00A884),
+              accent2 = Color(0xFF128C7E),
+              note = Color(0xFFFFF3C4)
+          )
+
+          internal val CcDark = CcPal(
+              dark = true,
+              bgTop = Color(0xFF0B141A),
+              bgBottom = Color(0xFF111B21),
+              headA = Color(0xFF1F2C34),
+              headB = Color(0xFF0F4F46),
+              me = Color(0xFF005C4B),
+              bot = Color(0xFF202C33),
+              text = Color(0xFFE9EDF0),
+              meta = Color(0xFF8696A0),
+              codeBg = Color(0xFF0B141A),
+              codeText = Color(0xFFE6EDF3),
+              chip = Color(0xFF202C33),
+              chipOn = Color(0xFF005C4B),
+              chipText = Color(0xFFAEBAC1),
+              chipTextOn = Color(0xFFE9EDF0),
+              input = Color(0xFF202C33),
+              accent = Color(0xFF00A884),
+              accent2 = Color(0xFF53BDEB),
+              note = Color(0xFF3B2F13)
+          )
+
+          private val CC_INLINE = Regex("""\*\*(.+?)\*\*|`([^`\n]+)`|(?<![*\w])\*([^*\n]+)\*(?![*\w])|\[([^\]\n]+)\]\((https?://[^)\s]+)\)""")
+
+          internal fun ccInline(src: String, pal: CcPal): AnnotatedString = buildAnnotatedString {
+              var last = 0
+              for (m in CC_INLINE.findAll(src)) {
+                  if (m.range.first > last) append(src.substring(last, m.range.first))
+                  val g1 = m.groups[1]
+                  val g2 = m.groups[2]
+                  val g3 = m.groups[3]
+                  val g4 = m.groups[4]
+                  if (g1 != null) {
+                      withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append(g1.value) }
+                  } else if (g2 != null) {
+                      withStyle(SpanStyle(fontFamily = FontFamily.Monospace, background = pal.meta.copy(alpha = 0.18f), fontSize = 13.sp)) { append(g2.value) }
+                  } else if (g3 != null) {
+                      withStyle(SpanStyle(fontStyle = FontStyle.Italic)) { append(g3.value) }
+                  } else if (g4 != null) {
+                      withStyle(SpanStyle(color = pal.accent2, textDecoration = TextDecoration.Underline)) { append(g4.value) }
+                  }
+                  last = m.range.last + 1
+              }
+              if (last < src.length) append(src.substring(last))
+          }
+
+          internal data class CcBlk(val kind: String, val text: String, val extra: String = "")
+
+          internal fun ccBlocks(src: String): List<CcBlk> {
+              val out = ArrayList<CcBlk>()
+              val lines = src.replace("\r", "").split("\n")
+              var i = 0
+              val para = StringBuilder()
+              fun flush() {
+                  if (para.isNotEmpty()) {
+                      out.add(CcBlk("p", para.toString().trimEnd()))
+                      para.setLength(0)
+                  }
+              }
+              while (i < lines.size) {
+                  val l = lines[i]
+                  val t = l.trim()
+                  if (t.startsWith("```")) {
+                      flush()
+                      val lang = t.removePrefix("```").trim()
+                      val code = StringBuilder()
+                      i++
+                      while (i < lines.size && !lines[i].trim().startsWith("```")) {
+                          code.append(lines[i]).append('\n')
+                          i++
+                      }
+                      out.add(CcBlk("code", code.toString().trimEnd('\n'), lang))
+                  } else if (t.isEmpty()) {
+                      flush()
+                  } else if (Regex("^#{1,4}\\s+.+").matches(t)) {
+                      flush()
+                      val lvl = t.takeWhile { it == '#' }.length
+                      out.add(CcBlk("h", t.dropWhile { it == '#' }.trim(), lvl.toString()))
+                  } else if (Regex("^[-*•]\\s+.+").matches(t)) {
+                      flush()
+                      out.add(CcBlk("li", t.substring(1).trim()))
+                  } else if (Regex("^\\d+[.)]\\s+.+").matches(t)) {
+                      flush()
+                      val n = t.takeWhile { it.isDigit() }
+                      out.add(CcBlk("ol", t.substring(n.length + 1).trim(), n))
+                  } else if (t.startsWith(">")) {
+                      flush()
+                      out.add(CcBlk("quote", t.removePrefix(">").trim()))
+                  } else if (Regex("^[-*_]{3,}$").matches(t)) {
+                      flush()
+                      out.add(CcBlk("hr", ""))
+                  } else if (t.startsWith("|") && t.endsWith("|")) {
+                      flush()
+                      if (!Regex("^\\|[\\s:|-]+\\|$").matches(t)) out.add(CcBlk("table", t))
+                  } else {
+                      if (para.isNotEmpty()) para.append('\n')
+                      para.append(l.trimEnd())
+                  }
+                  i++
+              }
+              flush()
+              return out
+          }
+
+          @Composable
+          internal fun CcCodeBlock(code: String, lang: String, pal: CcPal) {
+              val clipboard = LocalClipboardManager.current
+              val ctx = LocalContext.current
+              Column(
+                  modifier = Modifier
+                      .fillMaxWidth()
+                      .padding(vertical = 3.dp)
+                      .clip(RoundedCornerShape(10.dp))
+                      .background(pal.codeBg)
+                      .padding(10.dp)
+              ) {
+                  Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                      Text(if (lang.isEmpty()) "code" else lang, fontSize = 11.sp, color = Color(0xFF8696A0))
+                      Text(
+                          "📋 نسخ",
+                          fontSize = 12.sp,
+                          color = Color(0xFF53BDEB),
+                          modifier = Modifier
+                              .clip(RoundedCornerShape(50))
+                              .clickable {
+                                  clipboard.setText(AnnotatedString(code))
+                                  Toast.makeText(ctx, "تم نسخ الكود", Toast.LENGTH_SHORT).show()
+                              }
+                              .padding(horizontal = 8.dp, vertical = 2.dp)
+                      )
+                  }
+                  Spacer(modifier = Modifier.height(4.dp))
+                  Box(modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                      SelectionContainer {
+                          Text(
+                              code,
+                              fontFamily = FontFamily.Monospace,
+                              fontSize = 12.sp,
+                              color = pal.codeText,
+                              style = TextStyle(textDirection = TextDirection.Ltr)
+                          )
+                      }
+                  }
+              }
+          }
+
+          @Composable
+          internal fun CcMarkdown(text: String, pal: CcPal) {
+              val blocks = remember(text) { ccBlocks(text) }
+              val dir = TextStyle(textDirection = TextDirection.Content)
+              Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                  blocks.forEach { b ->
+                      when (b.kind) {
+                          "code" -> CcCodeBlock(b.text, b.extra, pal)
+                          "h" -> {
+                              val sz = when (b.extra) {
+                                  "1" -> 19.sp
+                                  "2" -> 17.sp
+                                  else -> 15.5.sp
+                              }
+                              SelectionContainer {
+                                  Text(ccInline(b.text, pal), fontSize = sz, fontWeight = FontWeight.Bold, color = pal.text, style = dir)
+                              }
+                          }
+                          "li" -> Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                              Text("•", fontSize = 15.sp, color = pal.accent, fontWeight = FontWeight.Bold)
+                              SelectionContainer { Text(ccInline(b.text, pal), fontSize = 15.sp, color = pal.text, style = dir) }
+                          }
+                          "ol" -> Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                              Text(b.extra + ".", fontSize = 15.sp, color = pal.accent, fontWeight = FontWeight.Bold)
+                              SelectionContainer { Text(ccInline(b.text, pal), fontSize = 15.sp, color = pal.text, style = dir) }
+                          }
+                          "quote" -> Row(
+                              modifier = Modifier
+                                  .fillMaxWidth()
+                                  .clip(RoundedCornerShape(8.dp))
+                                  .background(pal.note)
+                                  .padding(8.dp),
+                              horizontalArrangement = Arrangement.spacedBy(8.dp)
+                          ) {
+                              Box(modifier = Modifier.width(3.dp).height(18.dp).background(pal.accent))
+                              SelectionContainer { Text(ccInline(b.text, pal), fontSize = 13.sp, color = pal.text, style = dir) }
+                          }
+                          "hr" -> Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(pal.meta.copy(alpha = 0.3f)))
+                          "table" -> Box(modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                              Text(b.text, fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = pal.text)
+                          }
+                          else -> SelectionContainer {
+                              Text(ccInline(b.text, pal), fontSize = 15.sp, color = pal.text, style = dir)
+                          }
+                      }
+                  }
+              }
+          }
+
+          @Composable
+          internal fun CcAppear(fresh: Boolean, content: @Composable () -> Unit) {
+              val a = remember { Animatable(if (fresh) 0f else 1f) }
+              LaunchedEffect(Unit) {
+                  if (fresh) a.animateTo(1f, tween(320))
+              }
+              Box(modifier = Modifier.graphicsLayer {
+                  alpha = a.value
+                  translationY = (1f - a.value) * 36f
+              }) { content() }
+          }
+
+          @Composable
+          internal fun CcChipText(label: String, pal: CcPal, onClick: () -> Unit) {
+              Text(
+                  label,
+                  fontSize = 12.sp,
+                  color = pal.chipTextOn,
+                  modifier = Modifier
+                      .clip(RoundedCornerShape(50))
+                      .background(pal.chipOn)
+                      .clickable { onClick() }
+                      .padding(horizontal = 12.dp, vertical = 6.dp)
+              )
+          }
+
+          @Composable
+          internal fun CcBubble(m: CcMsg, pal: CcPal, fresh: Boolean) {
+              val ctx = LocalContext.current
+              val clipboard = LocalClipboardManager.current
+              val mine = m.role == "user"
+              val time = remember(m.ts) {
+                  if (m.ts > 0) SimpleDateFormat("hh:mm a", Locale.getDefault()).format(Date(m.ts)) else ""
+              }
+              val isPlan = m.media.startsWith("plan|")
+              CcAppear(fresh) {
+                  Row(
+                      modifier = Modifier.fillMaxWidth(),
+                      horizontalArrangement = if (mine) Arrangement.Start else Arrangement.End
+                  ) {
+                      Column(
+                          modifier = Modifier
+                              .widthIn(max = if (isPlan) 372.dp else 330.dp)
+                              .clip(
+                                  RoundedCornerShape(
+                                      topStart = if (mine) 3.dp else 16.dp,
+                                      topEnd = if (mine) 16.dp else 3.dp,
+                                      bottomEnd = 16.dp,
+                                      bottomStart = 16.dp
+                                  )
+                              )
+                              .background(if (mine) pal.me else pal.bot)
+                              .padding(horizontal = 11.dp, vertical = 8.dp)
+                      ) {
+                          if (!mine && m.meta.isNotEmpty()) {
+                              Text(m.meta, fontSize = 11.sp, color = pal.accent, fontWeight = FontWeight.Bold)
+                              Spacer(modifier = Modifier.height(2.dp))
+                          }
+                          if (m.media.isNotEmpty()) {
+                              if (isPlan) CcPlanBubble(m.media, pal) else CcMediaView(m.media)
+                          }
+                          if (m.text.isNotBlank()) CcMarkdown(m.text, pal)
+                          if (m.pkg.isNotEmpty()) {
+                              Spacer(modifier = Modifier.height(6.dp))
+                              Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                                  CcChipText("📦 حفظ المشروع ZIP", pal) { ccExportZip(ctx, m.pkg) }
+                                  CcChipText("🚀 ابنِ على GitHub", pal) { ccPublish(ctx, m.pkg) }
+                              }
+                          }
+                          Spacer(modifier = Modifier.height(4.dp))
+                          Row(
+                              modifier = Modifier.fillMaxWidth(),
+                              horizontalArrangement = Arrangement.SpaceBetween,
+                              verticalAlignment = Alignment.CenterVertically
+                          ) {
+                              if (m.text.isNotBlank()) {
+                                  Text(
+                                      "📋 نسخ",
+                                      fontSize = 11.sp,
+                                      color = pal.meta,
+                                      modifier = Modifier
+                                          .clip(RoundedCornerShape(50))
+                                          .clickable {
+                                              clipboard.setText(AnnotatedString(m.text))
+                                              Toast.makeText(ctx, "تم النسخ", Toast.LENGTH_SHORT).show()
+                                          }
+                                          .padding(horizontal = 6.dp, vertical = 2.dp)
+                                  )
+                              } else {
+                                  Spacer(modifier = Modifier.width(1.dp))
+                              }
+                              if (time.isNotEmpty()) Text(time, fontSize = 10.sp, color = pal.meta)
+                          }
+                      }
+                  }
+              }
+          }
+
+          @Composable
+          internal fun CcTyping(pal: CcPal, status: String, secs: Int, onStop: () -> Unit) {
+              val tr = rememberInfiniteTransition(label = "dots")
+              val d0 = tr.animateFloat(
+                  initialValue = 0.25f,
+                  targetValue = 1f,
+                  animationSpec = infiniteRepeatable(tween(500, easing = LinearEasing), RepeatMode.Reverse),
+                  label = "d0"
+              )
+              val d1 = tr.animateFloat(
+                  initialValue = 0.25f,
+                  targetValue = 1f,
+                  animationSpec = infiniteRepeatable(tween(500, easing = LinearEasing), RepeatMode.Reverse, StartOffset(160)),
+                  label = "d1"
+              )
+              val d2 = tr.animateFloat(
+                  initialValue = 0.25f,
+                  targetValue = 1f,
+                  animationSpec = infiniteRepeatable(tween(500, easing = LinearEasing), RepeatMode.Reverse, StartOffset(320)),
+                  label = "d2"
+              )
+              Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                  Row(
+                      modifier = Modifier
+                          .clip(RoundedCornerShape(16.dp))
+                          .background(pal.bot)
+                          .padding(horizontal = 14.dp, vertical = 10.dp),
+                      verticalAlignment = Alignment.CenterVertically,
+                      horizontalArrangement = Arrangement.spacedBy(8.dp)
+                  ) {
+                      Box(modifier = Modifier.size(8.dp).alpha(d0.value).clip(CircleShape).background(pal.accent))
+                      Box(modifier = Modifier.size(8.dp).alpha(d1.value).clip(CircleShape).background(pal.accent))
+                      Box(modifier = Modifier.size(8.dp).alpha(d2.value).clip(CircleShape).background(pal.accent))
+                      Text(status, fontSize = 13.sp, color = pal.meta)
+                      Text(secs.toString() + " ث", fontSize = 11.sp, color = pal.meta)
+                      Text(
+                          "⏹",
+                          fontSize = 14.sp,
+                          modifier = Modifier
+                              .clip(CircleShape)
+                              .clickable { onStop() }
+                              .padding(4.dp)
+                      )
+                  }
+              }
+          }
+
+          internal class CcAgentInfo(val key: String, val emoji: String, val label: String)
+
+          internal val CC_AGENT_LIST = listOf(
+              CcAgentInfo("auto", "✨", "تلقائي"),
+              CcAgentInfo("ANDROID_ARCHITECT", "💻", "برمجة"),
+              CcAgentInfo("ARCH_ENGINEER", "🏗️", "هندسة"),
+              CcAgentInfo("PACKAGER_AGENT", "📦", "حزم"),
+              CcAgentInfo("QA_AGENT", "🔍", "جودة"),
+              CcAgentInfo("DEPLOY_AGENT", "🚀", "نشر"),
+              CcAgentInfo("MEDIA_AGENT", "🎬", "وسائط"),
+              CcAgentInfo("TOOL_IMAGE", "🎨", "صورة"),
+              CcAgentInfo("TOOL_TTS", "🔊", "صوت")
+          )
+
+          internal fun ccAgentEmoji(meta: String): String {
+              for (a in CC_AGENT_LIST) if (meta.startsWith(a.key)) return a.emoji
+              return "✨"
+          }
+
+          @Composable
+          internal fun CcAgentBar(pal: CcPal, selected: String, onSelect: (String) -> Unit) {
+              Row(
+                  modifier = Modifier
+                      .fillMaxWidth()
+                      .horizontalScroll(rememberScrollState())
+                      .padding(horizontal = 10.dp, vertical = 8.dp),
+                  horizontalArrangement = Arrangement.spacedBy(8.dp)
+              ) {
+                  CC_AGENT_LIST.forEach { a ->
+                      val sel = a.key == selected
+                      Text(
+                          a.emoji + " " + a.label,
+                          fontSize = 13.sp,
+                          color = if (sel) pal.chipTextOn else pal.chipText,
+                          fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal,
+                          modifier = Modifier
+                              .clip(RoundedCornerShape(50))
+                              .background(if (sel) pal.chipOn else pal.chip)
+                              .clickable { onSelect(a.key) }
+                              .padding(horizontal = 14.dp, vertical = 7.dp)
+                      )
+                  }
+              }
+          }
+
+          internal class CcSuggestion(val emoji: String, val title: String, val prompt: String, val agent: String)
+
+          internal val CC_SUGGESTIONS = listOf(
+              CcSuggestion("📱", "تطبيق قائمة مهام", "اعمل لي تطبيق قائمة مهام بسيط فيه إضافة وحذف ومربع اختيار", "PACKAGER_AGENT"),
+              CcSuggestion("🏠", "مخطط بيت كامل", "ارسم مخطط بيت 3 غرف نوم مساحة 150 متر مع الكهرباء والمياه والصرف الصحي", "ARCH_ENGINEER"),
+              CcSuggestion("🎨", "ولّد صورة", "ولّد صورة لقطة بيضاء تجلس على كرسي أزرق بجانب نافذة", "auto"),
+              CcSuggestion("🔊", "حوّل نصاً إلى صوت", "اقرأ بصوت عربي: «أهلاً بكم في تطبيق تشاد»", "auto"),
+              CcSuggestion("🧠", "اشرح لي ViewModel", "اشرح لي ViewModel في أندرويد بمثال بسيط", "auto"),
+              CcSuggestion("📎", "ارفع مشروعاً مضغوطاً", "", "auto")
+          )
+
+          @Composable
+          internal fun CcWelcome(pal: CcPal, onPick: (CcSuggestion) -> Unit) {
+              val tr = rememberInfiniteTransition(label = "glow")
+              val glow = tr.animateFloat(
+                  initialValue = 0.85f,
+                  targetValue = 1.05f,
+                  animationSpec = infiniteRepeatable(tween(1800, easing = LinearEasing), RepeatMode.Reverse),
+                  label = "glow"
+              )
+              Column(
+                  modifier = Modifier.fillMaxWidth().padding(top = 14.dp),
+                  horizontalAlignment = Alignment.CenterHorizontally,
+                  verticalArrangement = Arrangement.spacedBy(10.dp)
+              ) {
+                  Box(
+                      modifier = Modifier
+                          .size(74.dp)
+                          .graphicsLayer {
+                              scaleX = glow.value
+                              scaleY = glow.value
+                          }
+                          .clip(CircleShape)
+                          .background(pal.accent),
+                      contentAlignment = Alignment.Center
+                  ) { Text("C", fontSize = 38.sp, color = Color.White, fontWeight = FontWeight.Bold) }
+                  Text("أهلاً بك في CHAD A.V.S 👋", fontSize = 19.sp, fontWeight = FontWeight.Bold, color = pal.text)
+                  Text("اكتب طلبك أو اختر اقتراحاً. أنا أوزّع الشغل تلقائياً على الوكيل المناسب.", fontSize = 13.sp, color = pal.meta)
+                  Spacer(modifier = Modifier.height(4.dp))
+                  CC_SUGGESTIONS.chunked(2).forEach { pair ->
+                      Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                          pair.forEach { s ->
+                              Row(
+                                  modifier = Modifier
+                                      .weight(1f)
+                                      .clip(RoundedCornerShape(14.dp))
+                                      .background(pal.bot)
+                                      .clickable { onPick(s) }
+                                      .padding(12.dp),
+                                  verticalAlignment = Alignment.CenterVertically,
+                                  horizontalArrangement = Arrangement.spacedBy(8.dp)
+                              ) {
+                                  Text(s.emoji, fontSize = 22.sp)
+                                  Text(s.title, fontSize = 13.sp, color = pal.text, fontWeight = FontWeight.SemiBold)
+                              }
+                          }
+                          if (pair.size == 1) Spacer(modifier = Modifier.weight(1f))
+                      }
+                  }
+              }
+          }
+
+          @Composable
+          internal fun CcPlanWeb(html: String, modifier: Modifier) {
+              AndroidView(
+                  modifier = modifier,
+                  factory = { c ->
+                      WebView(c).apply {
+                          settings.javaScriptEnabled = true
+                          settings.builtInZoomControls = true
+                          settings.displayZoomControls = false
+                          settings.setSupportZoom(true)
+                          settings.useWideViewPort = true
+                          settings.loadWithOverviewMode = true
+                          setBackgroundColor(android.graphics.Color.WHITE)
+                          setOnTouchListener { v, e ->
+                              if (e.action == MotionEvent.ACTION_DOWN || e.action == MotionEvent.ACTION_MOVE) {
+                                  v.parent?.requestDisallowInterceptTouchEvent(true)
+                              }
+                              false
+                          }
+                          loadDataWithBaseURL(null, html, "text/html", "UTF-8", null)
+                      }
+                  }
+              )
+          }
+
+          internal object CcPrintHold {
+              @Volatile
+              var view: WebView? = null
+          }
+
+          internal fun ccPrintHtml(ctx: Context, html: String, title: String) {
+              try {
+                  val wv = WebView(ctx)
+                  CcPrintHold.view = wv
+                  wv.webViewClient = object : WebViewClient() {
+                      override fun onPageFinished(view: WebView, url: String?) {
+                          try {
+                              val pm = ctx.getSystemService(Context.PRINT_SERVICE) as PrintManager
+                              val attrs = PrintAttributes.Builder()
+                                  .setMediaSize(PrintAttributes.MediaSize.ISO_A4.asLandscape())
+                                  .build()
+                              pm.print(title, view.createPrintDocumentAdapter(title), attrs)
+                          } catch (e: Exception) {
+                              Toast.makeText(ctx, "تعذر فتح الطباعة: " + e.message, Toast.LENGTH_LONG).show()
+                          }
+                      }
+                  }
+                  wv.loadDataWithBaseURL(null, html, "text/html", "UTF-8", null)
+              } catch (e: Exception) {
+                  Toast.makeText(ctx, "تعذر التجهيز للطباعة: " + e.message, Toast.LENGTH_LONG).show()
+              }
+          }
+
+          @Composable
+          internal fun CcPlanBubble(media: String, pal: CcPal) {
+              val ctx = LocalContext.current
+              val parts = media.split("|")
+              val path = if (parts.size >= 2) parts[1] else ""
+              val file = File(path)
+              if (!file.exists()) {
+                  Text("ملف المخطط لم يعد موجوداً", fontSize = 12.sp, color = pal.meta)
+                  return
+              }
+              val html = remember(path) { try { file.readText() } catch (e: Exception) { "" } }
+              var full by remember { mutableStateOf(false) }
+              Box(
+                  modifier = Modifier
+                      .fillMaxWidth()
+                      .height(400.dp)
+                      .clip(RoundedCornerShape(10.dp))
+                      .background(Color.White)
+              ) { CcPlanWeb(html, Modifier.fillMaxSize()) }
+              Spacer(modifier = Modifier.height(6.dp))
+              Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                  CcChipText("⛶ ملء الشاشة", pal) { full = true }
+                  CcChipText("🖨️ حفظ PDF", pal) { ccPrintHtml(ctx, html, "CHAD-plan") }
+                  CcChipText("💾 حفظ", pal) {
+                      val r = try { saveFileToDownloads(ctx, file, file.name, "text/html") } catch (e: Exception) { "فشل: " + e.message }
+                      Toast.makeText(ctx, r, Toast.LENGTH_LONG).show()
+                  }
+                  CcChipText("↗️ مشاركة", pal) { shareLocalFile(ctx, file, "text/html") }
+              }
+              if (full) {
+                  Dialog(onDismissRequest = { full = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+                      Box(modifier = Modifier.fillMaxSize().background(Color.White)) {
+                          CcPlanWeb(html, Modifier.fillMaxSize())
+                          Text(
+                              "✕ إغلاق",
+                              fontSize = 14.sp,
+                              color = Color.White,
+                              modifier = Modifier
+                                  .padding(12.dp)
+                                  .clip(RoundedCornerShape(50))
+                                  .background(Color(0xFF075E54))
+                                  .clickable { full = false }
+                                  .padding(horizontal = 14.dp, vertical = 8.dp)
+                          )
+                      }
+                  }
+              }
+          }
+          EOF_UI
+          cat > app/src/main/java/com/chad/app/ChatActivity.kt <<'EOF_CHAT'
+          package com.chad.app
+
+          import android.app.Activity
+          import android.content.ClipData
+          import android.content.ClipboardManager
+          import android.content.Context
+          import android.content.Intent
+          import android.os.Build
+          import android.os.Bundle
+          import android.os.Handler
+          import android.os.Looper
+          import android.util.Base64
+          import android.widget.Toast
+          import androidx.activity.ComponentActivity
+          import androidx.activity.compose.rememberLauncherForActivityResult
+          import androidx.activity.compose.setContent
+          import androidx.activity.result.contract.ActivityResultContracts
+          import androidx.compose.foundation.Canvas
+          import androidx.compose.foundation.background
+          import androidx.compose.foundation.clickable
+          import androidx.compose.foundation.horizontalScroll
+          import androidx.compose.foundation.isSystemInDarkTheme
+          import androidx.compose.foundation.layout.Arrangement
+          import androidx.compose.foundation.layout.Box
+          import androidx.compose.foundation.layout.Column
+          import androidx.compose.foundation.layout.PaddingValues
+          import androidx.compose.foundation.layout.Row
+          import androidx.compose.foundation.layout.Spacer
+          import androidx.compose.foundation.layout.fillMaxSize
+          import androidx.compose.foundation.layout.fillMaxWidth
+          import androidx.compose.foundation.layout.padding
+          import androidx.compose.foundation.layout.size
+          import androidx.compose.foundation.layout.width
+          import androidx.compose.foundation.lazy.LazyColumn
+          import androidx.compose.foundation.lazy.items
+          import androidx.compose.foundation.lazy.rememberLazyListState
+          import androidx.compose.foundation.rememberScrollState
+          import androidx.compose.foundation.shape.CircleShape
+          import androidx.compose.foundation.shape.RoundedCornerShape
+          import androidx.compose.foundation.text.BasicTextField
+          import androidx.compose.material3.AlertDialog
+          import androidx.compose.material3.DropdownMenu
+          import androidx.compose.material3.DropdownMenuItem
+          import androidx.compose.material3.MaterialTheme
+          import androidx.compose.material3.OutlinedTextField
+          import androidx.compose.material3.Text
+          import androidx.compose.material3.TextButton
+          import androidx.compose.runtime.Composable
+          import androidx.compose.runtime.CompositionLocalProvider
+          import androidx.compose.runtime.LaunchedEffect
+          import androidx.compose.runtime.SideEffect
+          import androidx.compose.runtime.getValue
+          import androidx.compose.runtime.mutableStateListOf
+          import androidx.compose.runtime.mutableStateOf
+          import androidx.compose.runtime.remember
+          import androidx.compose.runtime.rememberCoroutineScope
+          import androidx.compose.runtime.setValue
+          import androidx.compose.ui.Alignment
+          import androidx.compose.ui.Modifier
+          import androidx.compose.ui.draw.clip
+          import androidx.compose.ui.graphics.Brush
+          import androidx.compose.ui.graphics.Color
+          import androidx.compose.ui.graphics.Path
+          import androidx.compose.ui.graphics.SolidColor
+          import androidx.compose.ui.graphics.toArgb
+          import androidx.compose.ui.platform.LocalContext
+          import androidx.compose.ui.platform.LocalLayoutDirection
+          import androidx.compose.ui.text.TextStyle
+          import androidx.compose.ui.text.font.FontWeight
+          import androidx.compose.ui.text.style.TextDirection
+          import androidx.compose.ui.unit.LayoutDirection
+          import androidx.compose.ui.unit.dp
+          import androidx.compose.ui.unit.sp
+          import kotlinx.coroutines.Dispatchers
+          import kotlinx.coroutines.delay
+          import kotlinx.coroutines.launch
+          import kotlinx.coroutines.withContext
+          import org.json.JSONArray
+          import org.json.JSONObject
+          import java.io.File
+          import java.net.HttpURLConnection
+          import java.net.URL
+          import java.text.SimpleDateFormat
+          import java.util.Date
+          import java.util.Locale
+
+          class ChatActivity : ComponentActivity() {
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  ccSeedUrl(this)
+                  System.setProperty("http.keepAlive", "false")
+                  setContent { CcRoot() }
+              }
+          }
+
+          private fun ccUi(block: () -> Unit) {
+              Handler(Looper.getMainLooper()).post { block() }
+          }
+
+          private fun ccBase(ctx: Context): String {
+              val prefs = ctx.getSharedPreferences("chad_prefs", Context.MODE_PRIVATE)
+              return prefs.getString("worker_url", DEFAULT_WORKER_URL).orEmpty().trim().trimEnd('/').replace(Regex("/api/.*$"), "")
+          }
+
+          private fun ccLoad(p: android.content.SharedPreferences): List<CcMsg> = try {
+              val a = JSONArray(p.getString("chat_history", "[]"))
+              (0 until a.length()).map {
+                  val o = a.getJSONObject(it)
+                  CcMsg(o.getString("r"), o.getString("t"), o.optString("m"), o.optLong("ts", 0L), o.optString("p"), o.optString("md"))
+              }
+          } catch (e: Exception) {
+              emptyList()
+          }
+
+          private fun ccSave(p: android.content.SharedPreferences, list: List<CcMsg>) {
+              val a = JSONArray()
+              list.takeLast(40).forEach {
+                  a.put(JSONObject().put("r", it.role).put("t", it.text).put("m", it.meta).put("ts", it.ts).put("p", it.pkg).put("md", it.media))
+              }
+              p.edit().putString("chat_history", a.toString()).apply()
+          }
+
+          private fun ccSaveMedia(ctx: Context, j: JSONObject): String {
+              try {
+                  val dir = File(ctx.filesDir, "media")
+                  dir.mkdirs()
+                  val all = dir.listFiles()
+                  if (all != null && all.size > 40) all.sortedBy { it.lastModified() }.take(all.size - 40).forEach { it.delete() }
+                  val plan = j.optJSONObject("plan")
+                  if (plan != null && plan.optString("html").isNotEmpty()) {
+                      val f = File(dir, "chad_plan_" + System.currentTimeMillis() + ".html")
+                      f.writeText(plan.optString("html"))
+                      return "plan|" + f.absolutePath + "|text/html"
+                  }
+                  val img = j.optString("imageUrl")
+                  if (img.startsWith("data:") && img.contains("base64,")) {
+                      val raw = Base64.decode(img.substringAfter("base64,"), Base64.DEFAULT)
+                      val png = img.startsWith("data:image/png")
+                      val f = File(dir, "chad_img_" + System.currentTimeMillis() + (if (png) ".png" else ".jpg"))
+                      f.writeBytes(raw)
+                      return "image|" + f.absolutePath + "|" + (if (png) "image/png" else "image/jpeg")
+                  }
+                  val au = j.optString("audioBase64")
+                  if (au.isNotEmpty()) {
+                      val mime = j.optString("audioMime", "audio/wav").ifEmpty { "audio/wav" }
+                      val ext = if (mime.contains("wav")) "wav" else if (mime.contains("ogg")) "ogg" else "mp3"
+                      val f = File(dir, "chad_audio_" + System.currentTimeMillis() + "." + ext)
+                      f.writeBytes(Base64.decode(au, Base64.DEFAULT))
+                      return "audio|" + f.absolutePath + "|" + mime
+                  }
+              } catch (e: Exception) {
+              }
+              return ""
+          }
+
+          private fun ccCallOnce(ctx: Context, prompt: String, agent: String, history: List<Pair<String, String>>): CcMsg {
+              return try {
+                  val arr = JSONArray()
+                  history.forEach { arr.put(JSONObject().put("role", it.first).put("content", it.second)) }
+                  val body = JSONObject().put("prompt", prompt).put("agent", agent).put("history", arr)
+                  if (CcAtt.pending.isNotEmpty()) body.put("attachments", ccAttJson(CcAtt.pending))
+                  if (CcProject.json.isNotEmpty()) {
+                      try { body.put("project", JSONArray(CcProject.json)) } catch (e: Exception) { }
+                  }
+                  val c = URL(ccBase(ctx) + "/api/agent").openConnection() as HttpURLConnection
+                  c.requestMethod = "POST"
+                  c.setRequestProperty("Connection", "close")
+                  c.setRequestProperty("X-CHAD-Key", CcAuth.key)
+                  c.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                  c.connectTimeout = 20000
+                  c.readTimeout = 175000
+                  c.doOutput = true
+                  c.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+                  val code = c.responseCode
+                  val stream = if (code in 200..299) c.inputStream else c.errorStream
+                  val txt = stream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                  if (code == 401) {
+                      return CcMsg("assistant", "مفتاح الوصول غير صحيح أو منتهٍ. افتح ⋮ ← 🔑 مفتاح الوصول وأدخله من جديد.", "خطأ")
+                  }
+                  val j = JSONObject(txt.trim())
+                  if (j.optBoolean("success")) {
+                      var content = j.optString("content")
+                      val notice = j.optString("notice")
+                      if (notice.isNotEmpty()) {
+                          content += "\n\n" + notice.split("\n").filter { it.isNotBlank() }.joinToString("\n") { "> " + it }
+                      }
+                      val provider = j.optString("provider").substringAfterLast('/')
+                      var meta = j.optString("agent")
+                      if (provider.isNotEmpty()) meta += " · " + provider
+                      if (j.optBoolean("routed")) meta += " · تلقائي"
+                      CcMsg("assistant", content, meta, pkg = ccPkgOf(j), media = ccSaveMedia(ctx, j))
+                  } else {
+                      CcMsg("assistant", "فشل: " + j.optString("error", txt.take(200)), "خطأ")
+                  }
+              } catch (e: Exception) {
+                  CcMsg("assistant", "تعذر الاتصال: " + e.message, "خطأ")
+              }
+          }
+
+          private fun ccCall(ctx: Context, prompt: String, agent: String, history: List<Pair<String, String>>): CcMsg {
+              var r = ccCallOnce(ctx, prompt, agent, history)
+              if (r.meta == "خطأ" && r.text.startsWith("تعذر الاتصال")) {
+                  Thread.sleep(700)
+                  r = ccCallOnce(ctx, prompt, agent, history)
+              }
+              return r
+          }
+
+          private fun ccIntentVerb(prompt: String, agent: String): String {
+              val p = prompt.lowercase()
+              fun has(vararg w: String): Boolean = w.any { p.contains(it) }
+              return when {
+                  agent == "ARCH_ENGINEER" || has("مخطط", "تمديد", "صرف صحي", "رسم بيت", "floor plan") -> "يرسم المخطط الهندسي..."
+                  agent == "TOOL_IMAGE" || has("ولّد صورة", "ولد صورة", "شعار") -> "يولّد الصورة..."
+                  agent == "TOOL_TTS" || has("بصوت", "اقرأ") -> "يحوّل النص إلى صوت..."
+                  has("خطأ", "error", "exception", "فشل", "crash", "مشكلة", "bug") -> "يفحص ويحلل المشكلة..."
+                  agent == "PACKAGER_AGENT" || has("حزمة", "مشروع", "zip") -> "ينشئ ملفات المشروع..."
+                  agent == "MEDIA_AGENT" || has("صورة", "صوت", "فيديو", "video") -> "يجهّز الوسائط..."
+                  agent == "DEPLOY_AGENT" || has("workflow", "نشر", "deploy", "actions", "release") -> "يجهّز خطوات النشر..."
+                  agent == "QA_AGENT" || has("راجع", "مراجعة", "review", "اختبار") -> "يراجع ويدقّق..."
+                  has("اشرح", "ما هو", "ما هي", "كيف", "لماذا", "شو ", "ليش", "what", "how", "why", "explain") -> "يفكر ويحلل..."
+                  has("تطبيق", "واجهة", "شاشة", "تصميم", "app", "ui") -> "ينشئ ويصمّم..."
+                  has("كود", "دالة", "function", "class", "kotlin", "compose", "اكتب") -> "يكتب الكود..."
+                  else -> "يفكر..."
+              }
+          }
+
+          private fun ccConvText(ctx: Context, msgs: List<CcMsg>): String {
+              val prefs = ctx.getSharedPreferences("chad_prefs", Context.MODE_PRIVATE)
+              val sb = StringBuilder()
+              sb.append("CHAD A.V.S — تقرير المحادثة\n")
+              val inst = try { ctx.packageManager.getPackageInfo(ctx.packageName, 0).lastUpdateTime } catch (e: Exception) { 0L }
+              sb.append("آخر تحديث للتطبيق: ").append(SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date(inst))).append('\n')
+              sb.append("الجهاز: Android ").append(Build.VERSION.RELEASE).append(" | ").append(Build.MODEL).append('\n')
+              sb.append("الخادم: ").append(ccBase(ctx)).append('\n')
+              sb.append("مشروع مرفوع: ").append(prefs.getString("proj_zip_kind", "—")).append('\n')
+              sb.append("────────────\n")
+              val f = SimpleDateFormat("HH:mm", Locale.US)
+              msgs.forEach {
+                  val who = if (it.role == "user") "أنا" else "CHAD" + (if (it.meta.isNotEmpty()) " (" + it.meta + ")" else "")
+                  sb.append('[').append(if (it.ts > 0) f.format(Date(it.ts)) else "--:--").append("] ").append(who).append(":\n")
+                  sb.append(it.text.trim()).append("\n\n")
+              }
+              return sb.toString()
+          }
+
+          private fun ccLogout(ctx: Context) {
+              ccSaveKey(ctx, "")
+              ctx.getSharedPreferences("chad_prefs", Context.MODE_PRIVATE).edit()
+                  .remove("chat_history").remove("last_repo").remove("proj_zip_prefix").remove("proj_zip_kind")
+                  .putBoolean("proj_zip_active", false).apply()
+              CcProject.json = ""
+              CcAtt.pending = emptyList()
+              try {
+                  File(ctx.filesDir, "media").deleteRecursively()
+                  File(ctx.filesDir, "proj_src.zip").delete()
+                  File(ctx.cacheDir, "apk").deleteRecursively()
+              } catch (e: Exception) {
+              }
+          }
+
+          private fun ccLoginCheck(url: String, key: String): String {
+              return try {
+                  val base = url.trim().trimEnd('/').replace(Regex("/api/.*$"), "")
+                  val c = URL("$base/api/providers").openConnection() as HttpURLConnection
+                  c.setRequestProperty("Connection", "close")
+                  c.setRequestProperty("X-CHAD-Key", key)
+                  c.connectTimeout = 15000
+                  c.readTimeout = 20000
+                  val code = c.responseCode
+                  if (code in 200..299) "" else if (code == 401) "مفتاح الوصول غير صحيح" else "الخادم ردّ برمز $code"
+              } catch (e: Exception) {
+                  "تعذر الاتصال بالخادم: " + e.message
+              }
+          }
+
+          @Composable
+          private fun CcRoot() {
+              val ctx = LocalContext.current
+              val prefs = remember { ctx.getSharedPreferences("chad_prefs", Context.MODE_PRIVATE) }
+              var themeMode by remember { mutableStateOf(prefs.getString("theme", "auto").orEmpty()) }
+              val sysDark = isSystemInDarkTheme()
+              val dark = when (themeMode) {
+                  "dark" -> true
+                  "light" -> false
+                  else -> sysDark
+              }
+              val pal = if (dark) CcDark else CcLight
+              SideEffect {
+                  (ctx as? Activity)?.window?.statusBarColor = pal.headA.toArgb()
+              }
+              MaterialTheme {
+                  CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+                      CcChatScreen(pal, themeMode) { m ->
+                          themeMode = m
+                          prefs.edit().putString("theme", m).apply()
+                      }
+                  }
+              }
+          }
+
+          @Composable
+          private fun CcLoginDialog(pal: CcPal, dismissable: Boolean, onDone: () -> Unit, onCancel: () -> Unit) {
+              val ctx = LocalContext.current
+              val prefs = remember { ctx.getSharedPreferences("chad_prefs", Context.MODE_PRIVATE) }
+              var url by remember { mutableStateOf(prefs.getString("worker_url", DEFAULT_WORKER_URL).orEmpty()) }
+              var key by remember { mutableStateOf(CcAuth.key) }
+              var err by remember { mutableStateOf("") }
+              var busy by remember { mutableStateOf(false) }
+              val scope = rememberCoroutineScope()
+              AlertDialog(
+                  onDismissRequest = { if (dismissable) onCancel() },
+                  title = { Text("🔑 تسجيل الدخول") },
+                  text = {
+                      Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                          Text("أدخل مفتاح الوصول الخاص بخادمك (APP_TOKEN).", fontSize = 13.sp)
+                          OutlinedTextField(value = key, onValueChange = { key = it }, singleLine = true, label = { Text("مفتاح الوصول") })
+                          OutlinedTextField(value = url, onValueChange = { url = it }, singleLine = true, label = { Text("رابط الخادم") })
+                          if (err.isNotEmpty()) Text(err, fontSize = 12.sp, color = Color(0xFFD32F2F))
+                          if (busy) Text("⏳ جاري التحقق...", fontSize = 12.sp)
+                      }
+                  },
+                  confirmButton = {
+                      TextButton(onClick = {
+                          if (busy) return@TextButton
+                          if (key.isBlank()) {
+                              err = "أدخل المفتاح أولاً"
+                              return@TextButton
+                          }
+                          busy = true
+                          err = ""
+                          val u = url.trim()
+                          val k = key.trim()
+                          scope.launch {
+                              val r = withContext(Dispatchers.IO) { ccLoginCheck(u, k) }
+                              busy = false
+                              if (r.isEmpty()) {
+                                  prefs.edit().putString("worker_url", u).apply()
+                                  ccSaveKey(ctx, k)
+                                  onDone()
+                              } else {
+                                  err = r
+                              }
+                          }
+                      }) { Text("دخول") }
+                  },
+                  dismissButton = {
+                      if (dismissable) TextButton(onClick = { onCancel() }) { Text("إلغاء") }
+                  }
+              )
+          }
+
+          @Composable
+          private fun CcChatScreen(pal: CcPal, themeMode: String, onTheme: (String) -> Unit) {
+              val ctx = LocalContext.current
+              val prefs = remember { ctx.getSharedPreferences("chad_prefs", Context.MODE_PRIVATE) }
+              val msgs = remember { mutableStateListOf<CcMsg>().apply { addAll(ccLoad(prefs)) } }
+              val attachments = remember { mutableStateListOf<CcAttach>() }
+              var input by remember { mutableStateOf("") }
+              var agent by remember { mutableStateOf("auto") }
+              var busy by remember { mutableStateOf(false) }
+              var status by remember { mutableStateOf("يفكر...") }
+              var pendingVerb by remember { mutableStateOf("يفكر...") }
+              var secs by remember { mutableStateOf(0) }
+              var reqId by remember { mutableStateOf(0) }
+              var menu by remember { mutableStateOf(false) }
+              var maintDialog by remember { mutableStateOf(false) }
+              var logoutDialog by remember { mutableStateOf(false) }
+              var loginDialog by remember { mutableStateOf(CcAuth.key.isBlank()) }
+              var lastProvider by remember { mutableStateOf("") }
+              val scope = rememberCoroutineScope()
+              val listState = rememberLazyListState()
+
+              val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+                  if (uri != null) {
+                      ccAttPick(ctx, uri, attachments.size, attachments.sumOf { it.data.length }) { list ->
+                          list.forEach { a ->
+                              if (a.kind == "project") {
+                                  val cnt = try { JSONArray(a.data).length() } catch (e: Exception) { 0 }
+                                  msgs.add(
+                                      CcMsg(
+                                          "assistant",
+                                          "📦 تم تحميل المشروع «" + a.name + "» (" + cnt + " ملف).\nاكتب ما تريده: شرح المشروع، إضافة ميزة، تعديل شاشة، أو إصلاح خطأ. وبعد التعديل اضغط «🚀 ابنِ على GitHub».",
+                                          "مشروع مرفوع",
+                                          pkg = a.data
+                                      )
+                                  )
+                                  ccSave(prefs, msgs)
+                              } else {
+                                  attachments.add(a)
+                              }
+                          }
+                      }
+                  }
+              }
+
+              LaunchedEffect(msgs.size, busy) {
+                  val count = (if (msgs.isEmpty()) 1 else 0) + msgs.size + (if (busy) 1 else 0)
+                  if (count > 0) {
+                      try { listState.animateScrollToItem(count - 1) } catch (e: Exception) { }
+                  }
+              }
+              LaunchedEffect(busy) {
+                  if (busy) {
+                      secs = 0
+                      status = "يفكر..."
+                      var t = 0
+                      while (busy) {
+                          delay(1000)
+                          t++
+                          secs = t
+                          status = when {
+                              t < 3 -> "يفكر..."
+                              t < 28 -> pendingVerb
+                              t < 60 -> pendingVerb.removeSuffix("...") + "... قد يستغرق وقتاً أطول"
+                              else -> "ما زال يعمل على طلبك، لحظات..."
+                          }
+                      }
+                  }
+              }
+
+              fun send() {
+                  val text = input.trim().ifEmpty { if (attachments.isNotEmpty()) "حلّل المرفقات وأخبرني بأهم ما فيها" else "" }
+                  if ((text.isEmpty() && attachments.isEmpty()) || busy) return
+                  if (CcAuth.key.isBlank()) {
+                      loginDialog = true
+                      return
+                  }
+                  val history = msgs.filter { it.meta != "خطأ" && it.text.isNotBlank() }.takeLast(10).map { it.role to it.text }
+                  msgs.add(CcMsg("user", (if (attachments.isNotEmpty()) attachments.joinToString("\n") { "📎 " + it.name } + "\n" else "") + text))
+                  input = ""
+                  busy = true
+                  val chosen = agent
+                  pendingVerb = ccIntentVerb(text, chosen)
+                  CcAtt.pending = attachments.toList()
+                  attachments.clear()
+                  val lastReset = msgs.indexOfLast { it.meta == "مشروع جديد" }
+                  CcProject.json = msgs.filterIndexed { i, m -> i > lastReset && m.pkg.isNotEmpty() }.lastOrNull()?.pkg.orEmpty()
+                  reqId += 1
+                  val myId = reqId
+                  scope.launch {
+                      val res = withContext(Dispatchers.IO) {
+                          if (chosen.startsWith("TOOL_")) {
+                              val tr = ccToolCall(ctx, ccBase(ctx), text, chosen)
+                              CcMsg("assistant", tr.text, tr.meta, media = tr.media)
+                          } else {
+                              ccCall(ctx, text, chosen, history)
+                          }
+                      }
+                      CcAtt.pending = emptyList()
+                      if (myId == reqId) {
+                          msgs.add(res)
+                          busy = false
+                          if (res.meta != "خطأ" && res.meta.contains("·")) lastProvider = res.meta.substringAfter("·").substringBefore("·").trim()
+                          ccSave(prefs, msgs)
+                      }
+                  }
+              }
+
+              Box(
+                  modifier = Modifier
+                      .fillMaxSize()
+                      .background(Brush.verticalGradient(listOf(pal.bgTop, pal.bgBottom)))
+              ) {
+                  Column(modifier = Modifier.fillMaxSize()) {
+                      // ===== الشريط العلوي =====
+                      Row(
+                          modifier = Modifier
+                              .fillMaxWidth()
+                              .background(Brush.horizontalGradient(listOf(pal.headA, pal.headB)))
+                              .padding(horizontal = 12.dp, vertical = 10.dp),
+                          verticalAlignment = Alignment.CenterVertically
+                      ) {
+                          Box(
+                              modifier = Modifier.size(42.dp).clip(CircleShape).background(Color.White),
+                              contentAlignment = Alignment.Center
+                          ) {
+                              Text(CC_AGENT_LIST.firstOrNull { it.key == agent }?.emoji ?: "✨", fontSize = 22.sp)
+                          }
+                          Spacer(modifier = Modifier.width(10.dp))
+                          Column(modifier = Modifier.weight(1f)) {
+                              Text("CHAD A.V.S", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                              Text(
+                                  if (busy) status else if (lastProvider.isNotEmpty()) "آخر رد: " + lastProvider else "منصة التطوير والوسائط الذكية",
+                                  color = Color(0xFFCDE8E3),
+                                  fontSize = 12.sp
+                              )
+                          }
+                          Box {
+                              Text(
+                                  "⋮",
+                                  color = Color.White,
+                                  fontSize = 26.sp,
+                                  modifier = Modifier
+                                      .clip(CircleShape)
+                                      .clickable { menu = true }
+                                      .padding(horizontal = 12.dp, vertical = 2.dp)
+                              )
+                              DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                                  DropdownMenuItem(text = { Text("🛠️ مركز الصيانة") }, onClick = { menu = false; maintDialog = true })
+                                  DropdownMenuItem(text = { Text("⬆️ تحديث CHAD (بناء + تثبيت)") }, onClick = {
+                                      menu = false
+                                      val idx = msgs.size
+                                      msgs.add(CcMsg("assistant", "⏳ أبدأ التحديث...", "تحديث"))
+                                      Thread {
+                                          val r = ccSelfUpdateFlow(ctx) { p ->
+                                              ccUi { if (idx < msgs.size) msgs[idx] = msgs[idx].copy(text = p) }
+                                          }
+                                          ccUi {
+                                              if (idx < msgs.size) msgs[idx] = msgs[idx].copy(text = r)
+                                              ccSave(prefs, msgs)
+                                          }
+                                      }.start()
+                                  })
+                                  DropdownMenuItem(text = { Text("🧰 الأدوات (فيديو وتعديل الصور)") }, onClick = {
+                                      menu = false
+                                      ctx.startActivity(Intent(ctx, MainActivity::class.java))
+                                  })
+                                  DropdownMenuItem(text = { Text("🆕 مشروع جديد (نسيان الحالي)") }, onClick = {
+                                      menu = false
+                                      prefs.edit().putBoolean("proj_zip_active", false).apply()
+                                      msgs.add(CcMsg("assistant", "بدأنا مشروعاً جديداً. لن أعدّل المشروع السابق بعد الآن.", "مشروع جديد"))
+                                      ccSave(prefs, msgs)
+                                  })
+                                  DropdownMenuItem(text = { Text("📥 تنزيل وتثبيت آخر APK لمشروعك") }, onClick = {
+                                      menu = false
+                                      msgs.add(CcMsg("assistant", "⏳ جاري البحث عن آخر APK جاهز...", "تنزيل"))
+                                      ccDownloadApk(ctx) { r ->
+                                          msgs.add(CcMsg("assistant", r, "تنزيل"))
+                                          ccSave(prefs, msgs)
+                                      }
+                                  })
+                                  DropdownMenuItem(text = { Text("🔧 أصلح بناء آخر مشروع") }, onClick = {
+                                      menu = false
+                                      msgs.add(CcMsg("assistant", "⏳ جاري فحص آخر بناء وإصلاحه...", "إصلاح"))
+                                      ccRepoFix(ctx) { r ->
+                                          msgs.add(CcMsg("assistant", r, "إصلاح"))
+                                          ccSave(prefs, msgs)
+                                      }
+                                  })
+                                  DropdownMenuItem(text = { Text("📋 نسخ المحادثة كاملة") }, onClick = {
+                                      menu = false
+                                      val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                      cm.setPrimaryClip(ClipData.newPlainText("chat", ccConvText(ctx, msgs.toList())))
+                                      Toast.makeText(ctx, "تم نسخ المحادثة. إن كانت طويلة جداً استخدم «مشاركة كملف»", Toast.LENGTH_LONG).show()
+                                  })
+                                  DropdownMenuItem(text = { Text("📤 مشاركة المحادثة كملف") }, onClick = {
+                                      menu = false
+                                      try {
+                                          val f = File(ctx.cacheDir, "chad_chat_" + (System.currentTimeMillis() / 1000) + ".txt")
+                                          f.writeText(ccConvText(ctx, msgs.toList()))
+                                          shareLocalFile(ctx, f, "text/plain")
+                                      } catch (e: Exception) {
+                                          Toast.makeText(ctx, "تعذر إنشاء الملف: " + e.message, Toast.LENGTH_LONG).show()
+                                      }
+                                  })
+                                  DropdownMenuItem(
+                                      text = { Text("🌓 المظهر: " + (if (themeMode == "dark") "داكن" else if (themeMode == "light") "فاتح" else "تلقائي")) },
+                                      onClick = {
+                                          menu = false
+                                          onTheme(if (themeMode == "auto") "dark" else if (themeMode == "dark") "light" else "auto")
+                                      }
+                                  )
+                                  DropdownMenuItem(text = { Text("🧹 مسح المحادثة") }, onClick = {
+                                      menu = false
+                                      msgs.clear()
+                                      ccSave(prefs, msgs)
+                                  })
+                                  DropdownMenuItem(text = { Text("🔑 مفتاح الوصول") }, onClick = { menu = false; loginDialog = true })
+                                  DropdownMenuItem(text = { Text("🚪 تسجيل الخروج") }, onClick = { menu = false; logoutDialog = true })
+                              }
+                          }
+                      }
+
+                      CcAgentBar(pal, agent) { agent = it }
+
+                      // ===== الرسائل =====
+                      LazyColumn(
+                          state = listState,
+                          modifier = Modifier.weight(1f).fillMaxWidth(),
+                          contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                          verticalArrangement = Arrangement.spacedBy(7.dp)
+                      ) {
+                          if (msgs.isEmpty()) {
+                              item {
+                                  CcWelcome(pal) { s ->
+                                      if (s.prompt.isEmpty()) {
+                                          picker.launch("*/*")
+                                      } else {
+                                          input = s.prompt
+                                          agent = s.agent
+                                      }
+                                  }
+                              }
+                          }
+                          items(msgs) { m ->
+                              CcBubble(m, pal, System.currentTimeMillis() - m.ts < 2500)
+                          }
+                          if (busy) {
+                              item {
+                                  CcTyping(pal, status, secs) {
+                                      reqId += 1
+                                      busy = false
+                                      msgs.add(CcMsg("assistant", "⏹ تم إيقاف الانتظار. (قد يكتمل الطلب على الخادم لكن لن يُعرض.)", "خطأ"))
+                                  }
+                              }
+                          }
+                      }
+
+                      if (attachments.isNotEmpty()) {
+                          Row(
+                              modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 10.dp, vertical = 4.dp),
+                              horizontalArrangement = Arrangement.spacedBy(6.dp)
+                          ) {
+                              attachments.toList().forEach { a ->
+                                  Text(
+                                      "📎 " + a.name.take(18) + "  ✕",
+                                      fontSize = 12.sp,
+                                      color = pal.chipTextOn,
+                                      modifier = Modifier
+                                          .clip(RoundedCornerShape(50))
+                                          .background(pal.chipOn)
+                                          .clickable { attachments.remove(a) }
+                                          .padding(horizontal = 12.dp, vertical = 6.dp)
+                                  )
+                              }
+                          }
+                      }
+
+                      // ===== شريط الإدخال =====
+                      Row(
+                          modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
+                          verticalAlignment = Alignment.Bottom
+                      ) {
+                          Box(
+                              modifier = Modifier
+                                  .size(46.dp)
+                                  .clip(CircleShape)
+                                  .background(pal.input)
+                                  .clickable { picker.launch("*/*") },
+                              contentAlignment = Alignment.Center
+                          ) { Text("📎", fontSize = 20.sp) }
+                          Spacer(modifier = Modifier.width(6.dp))
+                          Box(
+                              modifier = Modifier
+                                  .weight(1f)
+                                  .clip(RoundedCornerShape(26.dp))
+                                  .background(pal.input)
+                                  .padding(horizontal = 16.dp, vertical = 13.dp)
+                          ) {
+                              if (input.isEmpty()) Text("اكتب رسالة", color = pal.meta, fontSize = 16.sp)
+                              BasicTextField(
+                                  value = input,
+                                  onValueChange = { input = it },
+                                  textStyle = TextStyle(fontSize = 16.sp, color = pal.text, textDirection = TextDirection.Content),
+                                  cursorBrush = SolidColor(pal.accent),
+                                  maxLines = 5,
+                                  modifier = Modifier.fillMaxWidth()
+                              )
+                          }
+                          Spacer(modifier = Modifier.width(6.dp))
+                          Box(
+                              modifier = Modifier
+                                  .size(50.dp)
+                                  .clip(CircleShape)
+                                  .background(if (busy) pal.meta else pal.accent)
+                                  .clickable { send() },
+                              contentAlignment = Alignment.Center
+                          ) {
+                              Canvas(modifier = Modifier.size(22.dp)) {
+                                  val w = size.width
+                                  val h = size.height
+                                  val p = Path().apply {
+                                      moveTo(w * 0.05f, h * 0.5f)
+                                      lineTo(w * 0.95f, h * 0.05f)
+                                      lineTo(w * 0.72f, h * 0.5f)
+                                      lineTo(w * 0.95f, h * 0.95f)
+                                      close()
+                                  }
+                                  drawPath(p, Color.White)
+                              }
+                          }
+                      }
+                  }
+              }
+
+              if (maintDialog) CcMaintenanceDialog { maintDialog = false }
+              if (loginDialog) {
+                  CcLoginDialog(pal, CcAuth.key.isNotBlank(), onDone = { loginDialog = false }, onCancel = { loginDialog = false })
+              }
+              if (logoutDialog) {
+                  AlertDialog(
+                      onDismissRequest = { logoutDialog = false },
+                      title = { Text("🚪 تسجيل الخروج") },
+                      text = { Text("سيُحذف مفتاح الوصول والمحادثات والمشروع الحالي والملفات المؤقتة من هذا الجهاز. لن يتأثر حسابك على GitHub ولا الخادم.") },
+                      confirmButton = {
+                          TextButton(onClick = {
+                              logoutDialog = false
+                              ccLogout(ctx)
+                              msgs.clear()
+                              attachments.clear()
+                              input = ""
+                              loginDialog = true
+                          }) { Text("تسجيل الخروج") }
+                      },
+                      dismissButton = { TextButton(onClick = { logoutDialog = false }) { Text("إلغاء") } }
+                  )
+              }
+          }
+          EOF_CHAT
+          cat > app/src/main/java/com/chad/app/Attach.kt <<'EOF_ATT'
+          package com.chad.app
+
+          import android.content.Context
+          import android.graphics.Bitmap
+          import android.graphics.BitmapFactory
+          import android.graphics.Canvas
+          import android.graphics.Color
+          import android.graphics.Matrix
+          import android.graphics.pdf.PdfRenderer
+          import android.net.Uri
+          import android.os.Handler
+          import android.os.Looper
+          import android.provider.OpenableColumns
+          import android.util.Base64
+          import android.widget.Toast
+          import org.json.JSONArray
+          import org.json.JSONObject
+          import java.io.ByteArrayOutputStream
+          import java.io.File
+          import java.io.FileInputStream
+          import java.util.zip.ZipInputStream
+
+          data class CcAttach(val name: String, val kind: String, val mime: String, val data: String)
+
+          object CcAtt {
+              @Volatile
+              var pending: List<CcAttach> = emptyList()
+          }
+
+          private val CC_TEXT_EXT = setOf(
+              "txt", "md", "json", "csv", "tsv", "kt", "kts", "java", "xml", "html", "htm", "js", "css", "py",
+              "log", "yml", "yaml", "gradle", "properties", "toml", "ini", "sql", "sh", "srt", "c", "cpp", "h",
+              "swift", "ts", "tsx", "jsx", "php", "rb", "go", "rs", "cfg", "conf", "dart", "arb", "lock", "pro", "gitignore"
+          )
+
+          internal fun ccAttJson(list: List<CcAttach>): JSONArray {
+              val a = JSONArray()
+              list.forEach {
+                  a.put(JSONObject().put("name", it.name).put("kind", it.kind).put("mime", it.mime).put("data", it.data))
+              }
+              return a
+          }
+
+          private fun ccAttName(ctx: Context, uri: Uri): String {
+              var n = ""
+              try {
+                  ctx.contentResolver.query(uri, null, null, null, null)?.use { c ->
+                      val i = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                      if (i >= 0 && c.moveToFirst()) n = c.getString(i).orEmpty()
+                  }
+              } catch (e: Exception) {
+              }
+              if (n.isEmpty()) n = uri.lastPathSegment?.substringAfterLast('/').orEmpty()
+              return if (n.isEmpty()) "file" else n
+          }
+
+          private fun ccAttToJpegB64(bmp0: Bitmap, maxSide: Int): String {
+              var bmp = bmp0
+              val m = maxOf(bmp.width, bmp.height)
+              if (m > maxSide) {
+                  val f = maxSide.toFloat() / m
+                  bmp = Bitmap.createScaledBitmap(bmp, maxOf(1, (bmp.width * f).toInt()), maxOf(1, (bmp.height * f).toInt()), true)
+              }
+              var q = 72
+              var out = ""
+              while (q >= 45) {
+                  val bos = ByteArrayOutputStream()
+                  bmp.compress(Bitmap.CompressFormat.JPEG, q, bos)
+                  out = Base64.encodeToString(bos.toByteArray(), Base64.NO_WRAP)
+                  if (out.length <= 420000) break
+                  q -= 12
+              }
+              return out
+          }
+
+          private fun ccAttEncode(src: Bitmap): String {
+              val flat = Bitmap.createBitmap(src.width, src.height, Bitmap.Config.ARGB_8888)
+              val cv = Canvas(flat)
+              cv.drawColor(Color.WHITE)
+              cv.drawBitmap(src, 0f, 0f, null)
+              for (side in intArrayOf(1024, 800, 600)) {
+                  val s = ccAttToJpegB64(flat, side)
+                  if (s.length <= 420000) return s
+              }
+              return ccAttToJpegB64(flat, 480)
+          }
+
+          private fun ccAttLoadImage(ctx: Context, uri: Uri): Bitmap {
+              val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+              ctx.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
+              var sample = 1
+              while (maxOf(opts.outWidth, opts.outHeight) / sample > 2048) sample *= 2
+              val o2 = BitmapFactory.Options().apply { inSampleSize = sample }
+              var bmp = ctx.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, o2) }
+                  ?: throw Exception("تعذر قراءة الصورة")
+              try {
+                  ctx.contentResolver.openInputStream(uri)?.use { ins ->
+                      val ex = android.media.ExifInterface(ins)
+                      val orient = ex.getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION, 1)
+                      val deg = when (orient) {
+                          6 -> 90f
+                          3 -> 180f
+                          8 -> 270f
+                          else -> 0f
+                      }
+                      if (deg != 0f) {
+                          val mx = Matrix()
+                          mx.postRotate(deg)
+                          bmp = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, mx, true)
+                      }
+                  }
+              } catch (e: Exception) {
+              }
+              return bmp
+          }
+
+          private fun ccAttPdf(ctx: Context, uri: Uri, name: String): List<CcAttach> {
+              val pfd = ctx.contentResolver.openFileDescriptor(uri, "r") ?: throw Exception("تعذر فتح الملف")
+              val out = ArrayList<CcAttach>()
+              pfd.use {
+                  val r = PdfRenderer(it)
+                  val n = minOf(r.pageCount, 2)
+                  for (i in 0 until n) {
+                      val page = r.openPage(i)
+                      val w = 900
+                      val h = maxOf(1, (w.toLong() * page.height / page.width).toInt())
+                      val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                      bmp.eraseColor(Color.WHITE)
+                      page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                      page.close()
+                      out.add(CcAttach(name + " (ص" + (i + 1) + ")", "image", "image/jpeg", ccAttEncode(bmp)))
+                  }
+                  r.close()
+              }
+              if (out.isEmpty()) throw Exception("ملف PDF فارغ")
+              return out
+          }
+
+          private fun ccAttUnxml(s: String): String =
+              s.replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'")
+
+          private fun ccAttOffice(ctx: Context, uri: Uri, ext: String): String {
+              val sb = StringBuilder()
+              val tags = Regex("<[^>]+>")
+              val slide = Regex("ppt/slides/slide\\d+\\.xml")
+              ctx.contentResolver.openInputStream(uri)?.use { raw ->
+                  ZipInputStream(raw.buffered()).use { z ->
+                      var e = z.nextEntry
+                      while (e != null && sb.length < 30000) {
+                          val n = e.name
+                          val want = when (ext) {
+                              "docx" -> n == "word/document.xml"
+                              "xlsx" -> n == "xl/sharedStrings.xml"
+                              else -> slide.matches(n)
+                          }
+                          if (want) {
+                              val xml = z.readBytes().toString(Charsets.UTF_8)
+                              val marked = when (ext) {
+                                  "docx" -> xml.replace("</w:p>", "\n")
+                                  "xlsx" -> xml.replace("</si>", "\n")
+                                  else -> xml.replace("</a:p>", "\n")
+                              }
+                              if (ext == "pptx") sb.append("\n[شريحة]\n")
+                              sb.append(ccAttUnxml(tags.replace(marked, "")))
+                          }
+                          e = z.nextEntry
+                      }
+                  }
+              }
+              return sb.toString().trim()
+          }
+
+          private fun ccAttText(ctx: Context, uri: Uri): String {
+              val r = ctx.contentResolver.openInputStream(uri)?.use { ins ->
+                  val buf = ByteArray(40000)
+                  var n = 0
+                  while (n < buf.size) {
+                      val k = ins.read(buf, n, buf.size - n)
+                      if (k < 0) break
+                      n += k
+                  }
+                  String(buf, 0, n, Charsets.UTF_8)
+              }
+              return r ?: ""
+          }
+
+          // ======== مشاريع مضغوطة (Android / Flutter / أرشيف عام) ========
+          private val CC_ZIP_SKIP = Regex("(^|/)(build|\\.gradle|\\.git|\\.idea|node_modules|__MACOSX|\\.cxx|captures|\\.kotlin|\\.dart_tool|Pods|ios|macos|linux|windows|web)/")
+          private const val CC_ZIP_FILE_MAX = 80000
+          private const val CC_ZIP_PROJECT_MAX = 230000
+          private const val CC_BIN_FILE_MAX = 900000
+          private const val CC_BIN_TOTAL_MAX = 3000000
+          private const val CC_BIN_COUNT_MAX = 30
+
+          private fun ccAttReadLimited(z: ZipInputStream, limit: Int): ByteArray {
+              val bos = ByteArrayOutputStream()
+              val buf = ByteArray(8192)
+              var n = 0
+              while (n < limit) {
+                  val k = z.read(buf, 0, minOf(buf.size, limit - n))
+                  if (k < 0) break
+                  bos.write(buf, 0, k)
+                  n += k
+              }
+              return bos.toByteArray()
+          }
+
+          private fun ccZipFile(ctx: Context): File = File(ctx.filesDir, "proj_src.zip")
+
+          private fun ccCopyZip(ctx: Context, uri: Uri): File {
+              val f = ccZipFile(ctx)
+              var total = 0L
+              ctx.contentResolver.openInputStream(uri)?.use { ins ->
+                  f.outputStream().use { os ->
+                      val buf = ByteArray(65536)
+                      while (true) {
+                          val k = ins.read(buf)
+                          if (k < 0) break
+                          total += k
+                          if (total > 90L * 1024 * 1024) throw Exception("الأرشيف أكبر من 90MB")
+                          os.write(buf, 0, k)
+                      }
+                  }
+              } ?: throw Exception("تعذر فتح الأرشيف")
+              return f
+          }
+
+          private fun ccFlutterPrio(p: String): Int = when {
+              p == "pubspec.yaml" -> 0
+              p.startsWith("lib/") -> 1
+              p.startsWith("android/app/") -> 2
+              p.startsWith("assets/") -> 3
+              p == "pubspec.lock" -> 8
+              else -> 5
+          }
+
+          private fun ccAttZip(ctx: Context, uri: Uri, name: String): List<CcAttach> {
+              val prefs = ctx.getSharedPreferences("chad_prefs", Context.MODE_PRIVATE)
+              val zipFile = ccCopyZip(ctx, uri)
+              val all = ArrayList<Pair<String, String>>()
+              val tree = ArrayList<String>()
+              var bigSkipped = 0
+              FileInputStream(zipFile).use { raw ->
+                  ZipInputStream(raw.buffered()).use { z ->
+                      var e = z.nextEntry
+                      var seen = 0
+                      while (e != null && seen < 6000) {
+                          seen++
+                          if (!e.isDirectory) {
+                              val path = e.name.replace('\\', '/').trimStart('/')
+                              if (!path.contains("..") && !CC_ZIP_SKIP.containsMatchIn(path.substringBeforeLast('/', "") + "/")) {
+                                  tree.add(path)
+                                  val base = path.substringAfterLast('/')
+                                  val ext = base.substringAfterLast('.', "").lowercase()
+                                  if (ext in CC_TEXT_EXT || base == ".gitignore") {
+                                      val bytes = ccAttReadLimited(z, CC_ZIP_FILE_MAX + 1)
+                                      if (bytes.size > CC_ZIP_FILE_MAX) bigSkipped++
+                                      else all.add(Pair(path, String(bytes, Charsets.UTF_8)))
+                                  }
+                              }
+                          }
+                          e = z.nextEntry
+                      }
+                  }
+              }
+              if (tree.isEmpty()) throw Exception("الأرشيف فارغ أو غير قابل للقراءة")
+              val pub = tree.filter { it == "pubspec.yaml" || it.endsWith("/pubspec.yaml") }.minByOrNull { it.count { c -> c == '/' } }
+              val isFlutter = pub != null
+              val isAndroid = !isFlutter && tree.any {
+                  val b = it.substringAfterLast('/')
+                  b == "AndroidManifest.xml" || b == "build.gradle" || b == "build.gradle.kts" || b == "settings.gradle" || b == "settings.gradle.kts"
+              }
+              if (isFlutter || isAndroid) {
+                  val prefix: String
+                  if (isFlutter) {
+                      prefix = pub!!.substringBeforeLast("pubspec.yaml")
+                  } else {
+                      val appCfg = tree.firstOrNull {
+                          it == "app/build.gradle" || it == "app/build.gradle.kts" || it.endsWith("/app/build.gradle") || it.endsWith("/app/build.gradle.kts")
+                      }
+                      val settings = tree.filter {
+                          val b = it.substringAfterLast('/')
+                          b == "settings.gradle" || b == "settings.gradle.kts"
+                      }.minByOrNull { it.count { c -> c == '/' } }
+                      prefix = when {
+                          appCfg != null -> appCfg.substringBefore("app/build.gradle")
+                          settings != null && settings.contains('/') -> settings.substringBeforeLast('/') + "/"
+                          else -> ""
+                      }
+                  }
+                  val inPrefix = all.filter { prefix.isEmpty() || it.first.startsWith(prefix) }
+                  val rel = inPrefix.map { Pair(it.first.removePrefix(prefix), it.second) }
+                  val ordered = if (isFlutter) rel.sortedBy { ccFlutterPrio(it.first) } else rel
+                  val arr = JSONArray()
+                  var total = 0
+                  var dropped = 0
+                  for ((p, c) in ordered) {
+                      if (total + c.length > CC_ZIP_PROJECT_MAX) {
+                          dropped++
+                          continue
+                      }
+                      total += c.length
+                      arr.put(JSONObject().put("path", p).put("content", c))
+                  }
+                  if (arr.length() == 0) throw Exception("لم أجد ملفات مصدر قابلة للقراءة في المشروع")
+                  prefs.edit()
+                      .putString("proj_zip_prefix", prefix)
+                      .putString("proj_zip_kind", if (isFlutter) "flutter" else "android")
+                      .putBoolean("proj_zip_active", true)
+                      .apply()
+                  val skipped = dropped + bigSkipped
+                  val kind = if (isFlutter) "Flutter" else "Android"
+                  val label = name + " — مشروع " + kind + (if (skipped > 0) " — تخطّيتُ " + skipped + " ملفاً كبيراً أو زائداً" else "")
+                  return listOf(CcAttach(label, "project", "application/json", arr.toString()))
+              }
+              prefs.edit().putBoolean("proj_zip_active", false).apply()
+              if (all.isEmpty()) throw Exception("الأرشيف لا يحتوي ملفات نصية مدعومة")
+              val out = ArrayList<CcAttach>()
+              val sb = StringBuilder("محتويات الأرشيف «" + name + "» (" + tree.size + " ملف):\n")
+              tree.take(120).forEach { sb.append("- ").append(it).append('\n') }
+              var part = 1
+              fun flush() {
+                  if (sb.isNotEmpty()) {
+                      out.add(CcAttach(name + " (" + part + ")", "text", "text/plain", sb.toString().take(14000)))
+                      part++
+                      sb.setLength(0)
+                  }
+              }
+              for ((p, c) in all) {
+                  val block = "\n=== " + p + " ===\n" + c.take(6000)
+                  if (sb.length + block.length > 13500) {
+                      flush()
+                      if (out.size >= 2) break
+                  }
+                  sb.append(block)
+              }
+              if (out.size < 2) flush()
+              return out.take(2)
+          }
+
+          internal fun ccZipBinaries(ctx: Context): JSONArray {
+              val res = JSONArray()
+              try {
+                  val prefs = ctx.getSharedPreferences("chad_prefs", Context.MODE_PRIVATE)
+                  if (!prefs.getBoolean("proj_zip_active", false)) return res
+                  val zipFile = ccZipFile(ctx)
+                  if (!zipFile.exists()) return res
+                  val prefix = prefs.getString("proj_zip_prefix", "").orEmpty()
+                  val flutter = prefs.getString("proj_zip_kind", "") == "flutter"
+                  var total = 0
+                  FileInputStream(zipFile).use { raw ->
+                      ZipInputStream(raw.buffered()).use { z ->
+                          var e = z.nextEntry
+                          var seen = 0
+                          while (e != null && seen < 6000 && res.length() < CC_BIN_COUNT_MAX) {
+                              seen++
+                              if (!e.isDirectory) {
+                                  val full = e.name.replace('\\', '/').trimStart('/')
+                                  val rel = full.removePrefix(prefix)
+                                  val ext = rel.substringAfterLast('.', "").lowercase()
+                                  val isText = ext in CC_TEXT_EXT || rel.endsWith(".gitignore")
+                                  val inside = prefix.isEmpty() || full.startsWith(prefix)
+                                  val safe = Regex("^[A-Za-z0-9_.\\-/]+$").matches(rel) && !rel.contains("..")
+                                  val okDir = if (flutter) (rel.startsWith("assets/") || rel.startsWith("fonts/") || rel.startsWith("android/app/src/main/res/")) else !CC_ZIP_SKIP.containsMatchIn(rel.substringBeforeLast('/', "") + "/")
+                                  val wanted = inside && safe && !isText && okDir
+                                  if (wanted) {
+                                      val bytes = ccAttReadLimited(z, CC_BIN_FILE_MAX + 1)
+                                      if (bytes.size <= CC_BIN_FILE_MAX && total + bytes.size <= CC_BIN_TOTAL_MAX) {
+                                          total += bytes.size
+                                          res.put(JSONObject().put("path", rel).put("b64", Base64.encodeToString(bytes, Base64.NO_WRAP)))
+                                      }
+                                  }
+                              }
+                              e = z.nextEntry
+                          }
+                      }
+                  }
+              } catch (ex: Exception) {
+              }
+              return res
+          }
+
+          internal fun ccAttLoad(ctx: Context, uri: Uri): List<CcAttach> {
+              val name = ccAttName(ctx, uri)
+              val ext = name.substringAfterLast('.', "").lowercase()
+              val mime = (ctx.contentResolver.getType(uri) ?: "").lowercase()
+              return when {
+                  ext == "zip" || mime == "application/zip" || mime == "application/x-zip-compressed" -> ccAttZip(ctx, uri, name)
+                  mime.startsWith("image/") ->
+                      listOf(CcAttach(name, "image", "image/jpeg", ccAttEncode(ccAttLoadImage(ctx, uri))))
+                  mime == "application/pdf" || ext == "pdf" -> ccAttPdf(ctx, uri, name)
+                  ext == "docx" || ext == "xlsx" || ext == "pptx" -> {
+                      val t = ccAttOffice(ctx, uri, ext)
+                      if (t.isBlank()) throw Exception("لم أجد نصاً داخل الملف")
+                      listOf(CcAttach(name, "text", "text/plain", t.take(14000)))
+                  }
+                  mime.startsWith("text/") || mime == "application/json" || mime == "application/xml" || ext in CC_TEXT_EXT -> {
+                      val t = ccAttText(ctx, uri)
+                      if (t.isBlank()) throw Exception("الملف فارغ")
+                      listOf(CcAttach(name, "text", "text/plain", t.take(14000)))
+                  }
+                  mime.startsWith("audio/") || mime.startsWith("video/") ->
+                      throw Exception("الصوت والفيديو من «الأدوات» (⋮ ثم الأدوات)")
+                  else -> throw Exception("نوع الملف غير مدعوم هنا: " + (if (ext.isEmpty()) mime else ext))
+              }
+          }
+
+          internal fun ccAttPick(ctx: Context, uri: Uri, haveCount: Int, haveChars: Int, onOk: (List<CcAttach>) -> Unit) {
+              val ui = Handler(Looper.getMainLooper())
+              if (haveCount >= 4) {
+                  Toast.makeText(ctx, "الحد الأقصى 4 مرفقات", Toast.LENGTH_SHORT).show()
+                  return
+              }
+              Toast.makeText(ctx, "⏳ جاري تجهيز المرفق...", Toast.LENGTH_SHORT).show()
+              Thread {
+                  var list: List<CcAttach> = emptyList()
+                  var err = ""
+                  try {
+                      list = ccAttLoad(ctx, uri)
+                  } catch (e: Throwable) {
+                      err = e.message ?: "تعذر قراءة الملف"
+                  }
+                  ui.post {
+                      if (err.isNotEmpty()) {
+                          Toast.makeText(ctx, err, Toast.LENGTH_LONG).show()
+                      } else {
+                          val total = haveChars + list.filter { it.kind != "project" }.sumOf { it.data.length }
+                          if (haveCount + list.size > 4 || total > 1300000) {
+                              Toast.makeText(ctx, "المرفقات كبيرة، أزل بعضها أولاً", Toast.LENGTH_LONG).show()
+                          } else {
+                              onOk(list)
+                          }
+                      }
+                  }
+              }.start()
+          }
+          EOF_ATT
+          cat > app/src/main/java/com/chad/app/SelfUpdate.kt <<'EOF_SU'
+          package com.chad.app
+
+          import android.content.Context
+          import org.json.JSONObject
+          import java.net.HttpURLConnection
+          import java.net.URL
+          import java.text.SimpleDateFormat
+          import java.util.Locale
+          import java.util.TimeZone
+
+          private fun ccSuCall(ctx: Context, body: JSONObject): JSONObject {
+              return try {
+                  val prefs = ctx.getSharedPreferences("chad_prefs", Context.MODE_PRIVATE)
+                  val base = prefs.getString("worker_url", DEFAULT_WORKER_URL).orEmpty().trim().trimEnd('/').replace(Regex("/api/.*$"), "")
+                  val c = URL("$base/api/maint").openConnection() as HttpURLConnection
+                  c.requestMethod = "POST"
+                  c.setRequestProperty("Connection", "close")
+                  c.setRequestProperty("X-CHAD-Key", CcAuth.key)
+                  c.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                  c.connectTimeout = 15000
+                  c.readTimeout = 40000
+                  c.doOutput = true
+                  c.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+                  val code = c.responseCode
+                  val stream = if (code in 200..299) c.inputStream else c.errorStream
+                  val txt = stream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                  try {
+                      JSONObject(txt.trim())
+                  } catch (e: Exception) {
+                      JSONObject().put("success", false).put("error", "HTTP " + code + ": " + txt.take(100))
+                  }
+              } catch (e: Exception) {
+                  JSONObject().put("success", false).put("error", "تعذر الاتصال: " + e.message)
+              }
+          }
+
+          private fun ccIso(s: String): Long {
+              return try {
+                  val f = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US)
+                  f.timeZone = TimeZone.getTimeZone("UTC")
+                  f.parse(s)?.time ?: 0L
+              } catch (e: Exception) {
+                  0L
+              }
+          }
+
+          private fun ccBusy(o: JSONObject?): Boolean = o != null && o.optString("status").isNotEmpty() && o.optString("status") != "completed"
+
+          private fun ccClock(ms: Long): String {
+              val s = (ms / 1000).toInt()
+              return (s / 60).toString() + ":" + (s % 60).toString().padStart(2, '0')
+          }
+
+          // زر واحد: يبني نسخة جديدة إن لزم، ينتظر التوقيع، ثم ينزّل ويثبّت (يُشغَّل في خيط خلفي)
+          internal fun ccSelfUpdateFlow(ctx: Context, post: (String) -> Unit): String {
+              val installed = try { ctx.packageManager.getPackageInfo(ctx.packageName, 0).lastUpdateTime } catch (e: Exception) { 0L }
+              post("⏳ أفحص آخر نسخة جاهزة...")
+              var st = ccSuCall(ctx, JSONObject().put("action", "selfstatus"))
+              if (!st.optBoolean("success")) return "❌ " + st.optString("error", "تعذر فحص الحالة")
+              val art0 = st.optJSONObject("artifact")
+              val prevId = art0?.optLong("id", 0L) ?: 0L
+              val artAt = if (art0 != null) ccIso(art0.optString("at")) else 0L
+              val busy0 = ccBusy(st.optJSONObject("build")) || ccBusy(st.optJSONObject("sign"))
+              if (art0 != null && artAt > installed + 60000L && !busy0) {
+                  post("✅ يوجد تحديث جاهز، جاري التنزيل...")
+                  return ccSelfUpdate(ctx)
+              }
+              val tStart = System.currentTimeMillis()
+              if (!busy0) {
+                  val d = ccSuCall(ctx, JSONObject().put("action", "dispatch").put("workflow", "build"))
+                  if (!d.optBoolean("success")) return "❌ " + d.optString("error", "تعذر بدء البناء")
+                  post("🏗️ بدأ بناء نسخة جديدة (نحو 4 دقائق)...")
+              } else {
+                  post("🏗️ هناك بناء جارٍ بالفعل، سأنتظره...")
+              }
+              var fails = 0
+              while (System.currentTimeMillis() - tStart < 16 * 60000L) {
+                  try {
+                      Thread.sleep(15000)
+                  } catch (e: InterruptedException) {
+                      return "⏹ توقف التحديث."
+                  }
+                  st = ccSuCall(ctx, JSONObject().put("action", "selfstatus"))
+                  if (!st.optBoolean("success")) {
+                      fails++
+                      if (fails >= 6) return "❌ " + st.optString("error", "انقطع الاتصال أثناء الانتظار")
+                      continue
+                  }
+                  fails = 0
+                  val el = ccClock(System.currentTimeMillis() - tStart)
+                  val b = st.optJSONObject("build")
+                  val s = st.optJSONObject("sign")
+                  val a = st.optJSONObject("artifact")
+                  val aid = a?.optLong("id", 0L) ?: 0L
+                  val recent = { o: JSONObject? -> o != null && ccIso(o.optString("at")) >= tStart - 120000L }
+                  if (ccBusy(b)) {
+                      post("🏗️ البناء جارٍ... ($el)")
+                      continue
+                  }
+                  if (b != null && b.optString("conclusion") == "failure" && recent(b)) {
+                      return "❌ فشل بناء التطبيق على GitHub. افتح ⋮ ← 🛠️ مركز الصيانة ← فحص الحالة، أو شغّل «🔧 إصلاح تلقائي».\n" + b.optString("url")
+                  }
+                  if (ccBusy(s)) {
+                      post("✍️ التوقيع الثابت جارٍ... ($el)")
+                      continue
+                  }
+                  if (aid != 0L && aid != prevId) {
+                      post("✅ اكتمل البناء والتوقيع، جاري التنزيل...")
+                      return ccSelfUpdate(ctx)
+                  }
+                  if (s != null && s.optString("conclusion") == "failure" && recent(s)) {
+                      return "❌ فشل توقيع النسخة. شغّل «✍️ توقيع ثابت» من مركز الصيانة ثم أعد المحاولة.\n" + s.optString("url")
+                  }
+                  post("⏳ بانتظار بدء مهام البناء... ($el)")
+              }
+              return "⏳ انتهت مهلة الانتظار (16 دقيقة). اضغط تحديث CHAD لاحقاً لإكمال التنزيل."
+          }
+          EOF_SU
+          mkdir -p .github/scripts
+          cat > .github/scripts/patch_app.py <<'EOF_PA'
+          # يعدّل ملفات التطبيق الموجودة (آمن ومتكرر): رفع الملفات الثنائية مع النشر، ودمج زري البناء والتحديث
+          import re
+          import sys
+
+          BASE = "app/src/main/java/com/chad/app/"
+
+
+          def read(p):
+              return open(p, encoding="utf-8").read()
+
+
+          def write(p, s):
+              open(p, "w", encoding="utf-8").write(s)
+
+
+          def patch_export():
+              p = BASE + "PackageExport.kt"
+              s = read(p)
+              if "ccZipBinaries" in s:
+                  print("PackageExport: already patched")
+                  return
+              a = 'val body = JSONObject().put("name", "chad-app").put("files", JSONArray(filesJson))'
+              assert a in s, "ccPublish body anchor not found in PackageExport.kt (run setup-android-15 first)"
+              s = s.replace(a, a + '\n                      val bin = ccZipBinaries(ctx)\n                      if (bin.length() > 0) body.put("binary", bin)', 1)
+              write(p, s)
+              print("PackageExport: patched (binary assets are sent with the project)")
+
+
+          def patch_maint():
+              p = BASE + "Maintenance.kt"
+              s = read(p)
+              done = []
+              if "ccSelfUpdateFlow" not in s:
+                  a = 'run("البحث عن نسخة موقّعة") { ccSelfUpdate(ctx) }'
+                  if a in s:
+                      s = s.replace(a, 'run("تحديث CHAD") { ccSelfUpdateFlow(ctx) { p -> out = p } }', 1)
+                      done.append("update button now builds then installs")
+                  else:
+                      print("SKIP maintenance update button (anchor not found)")
+                  s = s.replace("⬆️ تحديث CHAD (نسخة موقّعة)", "⬆️ تحديث CHAD (بناء + تثبيت)")
+              s2, n = re.subn(r'\n\s*"🏗️ بناء التطبيق" to "build",', "", s, count=1)
+              if n:
+                  s = s2
+                  done.append("separate build button removed")
+              a = 'sb.append(if (ok) "🟢 " else "🟠 ").append(p.optString("id"))'
+              if a in s:
+                  s = s.replace(a, 'val paid = p.optString("kind") == "paid" || p.optString("kind") == "auth"\n                      sb.append(if (ok) "🟢 " else if (paid) "💳 " else "🟠 ").append(p.optString("id"))', 1)
+                  done.append("subscription state shown with a card icon")
+              old_note = re.search(r"• تحديث التطبيق نفسه:[^\n]*\n", s)
+              if old_note:
+                  s = s.replace(old_note.group(0), "• تحديث التطبيق نفسه: زر «⬆️ تحديث CHAD» يبني نسخة جديدة إن لزم، ينتظر التوقيع، ثم ينزّل ويثبّت تلقائياً (يعمل مع النسخة الموقّعة CHAD-signed).\n", 1)
+                  done.append("notes updated")
+              extra = "• عند انتهاء حصة مزوّد أو طلبه اشتراكاً مدفوعاً: يُحوَّل الطلب تلقائياً إلى مزوّد آخر مع إشعار في المحادثة. «فحص الحالة» يعرض 💳 للمزوّد الذي يتطلب اشتراكاً.\n• «🩺 طبيب Gemini» صار يفحص كل المزودين ويحدّث قوائم الموديلات تلقائياً (ويعمل أسبوعياً).\n"
+              marker = "• التوقيع الثابت:"
+              if "عند انتهاء حصة مزوّد" not in s and marker in s:
+                  s = s.replace(marker, extra + marker, 1)
+                  done.append("subscription notes added")
+              write(p, s)
+              print("Maintenance:", "; ".join(done) if done else "nothing to change")
+
+
+          if __name__ == "__main__":
+              patch_export()
+              patch_maint()
+          EOF_PA
+          python3 .github/scripts/patch_app.py
+
+      - name: "Setup Java"
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: "Setup Android SDK"
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools'
+
+      - name: "Install SDK packages"
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager "platforms;android-34" "build-tools;34.0.0"
+
+      - name: "Setup Gradle"
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.2"
+
+      - name: "Build gate (nothing is committed unless the app compiles)"
+        run: |
+          set -o pipefail
+          gradle assembleDebug --no-daemon --stacktrace 2>&1 | tee /tmp/build.log || {
+            echo ""
+            echo "================ ❌ فشل البناء. أول الأخطاء: ================"
+            grep -E "^e: |error:|What went wrong|Unresolved|Execution failed" -A2 /tmp/build.log | head -n 60
+            echo "لم يُرفع أي تغيير على المستودع. صوّر لي هذه الأسطر الحمراء."
+            exit 1
+          }
+          echo "✅ التطبيق يُبنى بنجاح" 
+
+      - name: "Commit"
+        run: |
+          git config user.name "chad-bot"
+          git config user.email "bot@users.noreply.github.com"
+          git add app .github
+          git commit -m "Phase 13: new chat UI, logout, Flutter ZIPs, one-button update" || echo "nothing to commit"
+          git pull --rebase --autostash origin main
+          git push origin HEAD:main
+
+      - name: "Trigger the APK build and signing"
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh workflow run android-build.yml --ref main
+
+      - name: "Reminder"
+        run: |
+          echo "بعد ✅ Build CHAD APK ثم ✅ Sign CHAD APK: افتح ⋮ ← ⬆️ تحديث CHAD (أو ثبّت CHAD-signed يدوياً مرة واحدة)."
+
