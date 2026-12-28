@@ -506,6 +506,7 @@ export async function buildQualityPackage(env, text, nameIn, prompt, existing) {
   }
 
   const kt = files.filter(function (f) { return /\.kt$/.test(f.path); });
+  kt.forEach(function (f) { f.content = ensureChadImports(f.content); });
   const res = files.filter(function (f) { return !/\.kt$/.test(f.path); });
   const acts = detectActivities(kt);
   let appPkg = "com.chad.generated";
