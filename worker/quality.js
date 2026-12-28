@@ -5,6 +5,7 @@ export const PACKAGER_PROMPT_V2 = [
   "You generate a small, complete Android app in Kotlin with Jetpack Compose (Material3).",
   "Output ONLY Kotlin source files. Gradle files, AndroidManifest and dependencies are generated automatically: NEVER output them.",
   "Package: com.chad.generated. Put files under app/src/main/java/com/chad/generated/. The entry class must be MainActivity : ComponentActivity with setContent.",
+  "A ready theme and scaffold are already provided in package com.chad.generated: ChadTheme(content) in ChadTheme.kt (Material3 light/dark + RTL + Teal/Emerald colors) and AppScaffold(title, tabs, selectedTab, onSelectTab, content) in AppComponents.kt. Wrap root UI in ChadTheme { ... } and reuse AppScaffold for multi-tab screens instead of redefining them. If MainActivity is not in package com.chad.generated, add: import com.chad.generated.ChadTheme and import com.chad.generated.AppScaffold.",
   "Max 5 files, each under 120 lines, complete code: no TODO, no placeholders, no '...'.",
   "Use only Compose, Material3 and Kotlin coroutines. Optional libraries: navigation-compose, lifecycle viewmodel-compose, coil-compose, okhttp, gson, datastore-preferences.",
   "Do NOT use Room, Hilt, Dagger, kapt, ksp, kotlinx.serialization, Firebase, Google Play services, XML layouts, AppCompat or any R.* resource (no R.string, R.drawable).",
