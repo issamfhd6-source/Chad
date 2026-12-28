@@ -665,3 +665,27 @@ async function buildCustom(env, ex, parsed, name, prompt) {
     "تنبيه: الملفات الثنائية (صور وخطوط) لا تُنقل. إن احتاجها مشروعك فانسخ الملفات المعدّلة فوق مشروعك الأصلي.";
   return { name: name, files: files, summary: summary };
 }
+
+
+function ensureChadImports(content) {
+  let out = String(content || "");
+  if (/^\s*package\s+com\.chad\.generated\s*$/m.test(out)) return out;
+  const needed = [];
+  if (/\bChadTheme\s*[\(\{]/.test(out) && !/import\s+com\.chad\.generated\.ChadTheme\s*$/m.test(out)) {
+    needed.push("import com.chad.generated.ChadTheme");
+  }
+  if (/\bAppScaffold\s*[\(\{]/.test(out) && !/import\s+com\.chad\.generated\.AppScaffold\s*$/m.test(out)) {
+    needed.push("import com.chad.generated.AppScaffold");
+  }
+  if (/\bAppTabItem\s*[\(\{]/.test(out) && !/import\s+com\.chad\.generated\.AppTabItem\s*$/m.test(out)) {
+    needed.push("import com.chad.generated.AppTabItem");
+  }
+  if (!needed.length) return out;
+  const pkgMatch = out.match(/^\s*package\s+[^\n]+\n/);
+  if (pkgMatch) {
+    const idx = pkgMatch.index + pkgMatch[0].length;
+    return out.slice(0, idx) + needed.join("\n") + "\n" + out.slice(idx);
+  }
+  return needed.join("\n") + "\n" + out;
+}
+
