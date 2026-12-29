@@ -1126,78 +1126,60 @@ export function buildHtml(m, svgs, E, wet, stats) {
     "<li>الميل 1–2% باتجاه الخروج، وغرفة تفتيش عند كل تغيّر اتجاه وكل 10–15 م تقريباً</li>" +
     "<li>إن لم تتوفر شبكة عامة: حفرة فنية (سبتيك) بحجم لا يقل عن <b>" + stats.septic + " م³</b> مع بئر امتصاص</li>" +
     "<li>تهوية أعمدة الصرف فوق السطح، وسيفون (مصيدة مائية) لكل جهاز</li></ul></div>";
+  const floorArea = r1(m.W * m.D);
+  const tileArea = Math.ceil(m.W * m.D * 1.1);
+  const wallH = 3.0;
+  const extPerim = 2 * (m.W + m.D);
+  const roomPerimSum = m.rooms.reduce(function (s, r) { return s + 2 * (r.w + r.d); }, 0);
+  const doorCount = m.doors.filter(function (d) { return !d.opening; }).length;
+  const winCount = m.windows.length;
+  const doorArea = m.doors.reduce(function (s, d) { return s + (d.w || 0.9) * 2.1; }, 0);
+  const winArea = m.windows.reduce(function (s, wn) {
+    const span = wn.x2 !== undefined ? Math.abs(wn.x2 - wn.x1) : Math.abs(wn.y2 - wn.y1);
+    return s + span * 1.2;
+  }, 0);
+  const grossWallPaint = roomPerimSum * wallH;
+  const netPaintArea = Math.max(0, Math.round(grossWallPaint - (doorArea * 2 + winArea)));
+  const plasterArea = Math.max(0, Math.round(grossWallPaint + extPerim * wallH - (doorArea * 2 + winArea * 2)));
+  const estPartitionLen = Math.max(0, (roomPerimSum - extPerim) / 2);
+  const estBlockArea = Math.max(0, (extPerim + estPartitionLen) * wallH - doorArea - winArea);
+  const estBlocks = Math.ceil(estBlockArea * 12.5);
+  const breakers = CKT.filter(function (c) { return stats.st[c.id] && stats.st[c.id].pts > 0; }).length;
+  const avgRun = (m.W + m.D) * 0.6;
+  const cableLight = Math.ceil(E.lights.length * 4.5 + avgRun * 2);
+  const cableSocket = Math.ceil(E.outlets.length * 5 + avgRun * 2.5);
+  const cableHeavy = Math.ceil((E.acs.length + E.specials.length) * (avgRun + 6));
+  const coldPipe = Math.ceil(wet.length * 7 + m.W * 0.8);
+  const hotPipe = Math.ceil(wet.filter(function (o) { return o.hot && o.hot.length > 0; }).length * 5);
+  const drainPipe = Math.ceil(wet.length * 6 + m.W * 1.1);
+  const qtyNotes =
+    "<div class=card><h3>الأرضيات والجدران والفتحات (تقديري)</h3><ul>" +
+    "<li>المساحة المبنية: <b>" + floorArea + " م²</b> · بلاط/سيراميك (+10% هدر): <b>" + tileArea + " م²</b></li>" +
+    "<li>الدهان الداخلي (بعد خصم الأبواب والنوافذ، ارتفاع 3 م): <b>" + netPaintArea + " م²</b></li>" +
+    "<li>اللياسة/الزريقة (داخلي + خارجي تقريبي): <b>" + plasterArea + " م²</b></li>" +
+    "<li>الأبواب: <b>" + doorCount + "</b> · النوافذ: <b>" + winCount + "</b></li>" +
+    "<li>تقدير البلوك (استرشادي، ~12.5 بلوكة/م²): <b>" + estBlocks + " بلوكة</b></li></ul></div>" +
+    "<div class=card><h3>الكهرباء (كميات تقريبية)</h3><ul>" +
+    "<li>القواطع الفرعية النشطة: <b>" + breakers + "</b> · القاطع الرئيسي: <b>" + main + "</b></li>" +
+    "<li>نقاط الإنارة: <b>" + stats.lights + "</b> · المفاتيح: <b>" + E.switches.length + "</b> · القوابس (المآخذ): <b>" + stats.sockets + "</b> · المكيفات: <b>" + stats.acs + "</b></li>" +
+    "<li>كابل إنارة (1.5 مم²): ≈ <b>" + cableLight + " م</b></li>" +
+    "<li>كابل قوابس (2.5 مم²): ≈ <b>" + cableSocket + " م</b></li>" +
+    "<li>كابل أحمال ثقيلة (4–6 مم²، مكيفات/سخانات/مطبخ): ≈ <b>" + cableHeavy + " م</b></li></ul></div>" +
+    "<div class=card><h3>المياه والصرف (كميات تقريبية)</h3><ul>" +
+    "<li>مواسير ماء بارد (PPR ⌀20–25 مم): ≈ <b>" + coldPipe + " م</b></li>" +
+    "<li>مواسير ماء ساخن (PPR معزول): ≈ <b>" + hotPipe + " م</b></li>" +
+    "<li>مواسير صرف صحي (uPVC ⌀50–110 مم): ≈ <b>" + drainPipe + " م</b></li>" +
+    "<li>سعة خزان علوي مقترحة: ≈ <b>" + stats.tank + " لتر</b> (لـ " + stats.occ + " أشخاص)</li></ul></div>";
   const disclaimer = "<div class=warn>هذا تصميم أولي تقديري لأغراض التصور والتخطيط. لا يغني عن مخططات مهندس مرخّص، ويجب مطابقته لكود البناء المحلي واشتراطات البلدية قبل التنفيذ.</div>";
   const notes = "<div class=card><h3>جدول الغرف</h3>" + roomsTable(m) + "</div>" + elecNotes + plumbNotes + disclaimer;
-  const tabs = [["plan", "🏠 المخطط"], ["elec", "⚡ الكهرباء"], ["plumb", "🚿 المياه والصرف"], ["notes", "📝 الملاحظات"]];
+  const tabs = [["plan", "🏠 المخطط"], ["elec", "⚡ الكهرباء"], ["plumb", "🚿 المياه والصرف"], ["qty", "📊 الكميات"], ["notes", "📝 الملاحظات"]];
   const body =
     '<div class="tabs">' + tabs.map(function (t, i) { return '<button data-t="' + t[0] + '"' + (i === 0 ? ' class="on"' : "") + ">" + t[1] + "</button>"; }).join("") + "</div>" +
     '<div class="sec on" id="s-plan">' + w + '<div class="box">' + svgs.plan + "</div></div>" +
     '<div class="sec" id="s-elec"><div class="box">' + svgs.elec + '</div><div class="card" style="margin-top:8px"><span class="muted">💡 إنارة ✕ · ⏻ مفتاح · ◯ قابس · AC مكيّف · K طبّاخ · F براد · WH سخان · DB لوحة التوزيع</span></div>' + elecNotes + "</div>" +
     '<div class="sec" id="s-plumb"><div class="box">' + svgs.plumb + '</div><div class="card" style="margin-top:8px"><span class="muted">أزرق: ماء بارد ⌀20–25 · أحمر متقطع: ماء ساخن · بني: صرف ⌀50–110 · S: عمود صرف · MH: غرفة تفتيش</span></div>' + plumbNotes + "</div>" +
+    '<div class="sec" id="s-qty">' + qtyNotes + disclaimer + "</div>" +
     '<div class="sec" id="s-notes">' + notes + "</div>" +
     "<script>(function(){var b=document.querySelectorAll('.tabs button');b.forEach(function(x){x.onclick=function(){b.forEach(function(y){y.classList.remove('on')});x.classList.add('on');document.querySelectorAll('.sec').forEach(function(s){s.classList.remove('on')});document.getElementById('s-'+x.dataset.t).classList.add('on');window.scrollTo(0,0)}})})()</script>";
   return '<!doctype html><html dir="rtl" lang="ar"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>' + esc(m.prog.title) + "</title><style>" + PAGE_CSS + CSS + "</style></head><body>" + body + "</body></html>";
-}
-
-// ===================== الواجهة الرئيسية =====================
-const PROG_SYS =
-  "Extract a residential building brief from the user's request. Output ONLY valid JSON, no markdown: " +
-  '{"title":"short Arabic title","plot":{"w":0,"d":0},"area":0,"floors":1,"occupants":0,"counts":{"bedrooms":0,"bathrooms":0,"wc":0,"majlis":0,"dining":0,"office":0,"laundry":0,"storage":0},' +
-  '"rooms":[{"type":"living|majlis|dining|kitchen|master|bedroom|bathroom|wc|laundry|storage|office","area":0}]}. ' +
-  "Dimensions are in meters, areas in square meters. Use 0 for anything the user did not state; never invent values. Understand Arabic numbers and words.";
-
-function parseJson(t) {
-  try {
-    const s = String(t).indexOf("{"), e = String(t).lastIndexOf("}");
-    return JSON.parse(String(t).slice(s, e + 1));
-  } catch (x) {
-    return null;
-  }
-}
-
-export function buildFromProgram(prog) {
-  const m = layout(prog);
-  const E = elecModel(m);
-  const wet = plumbModel(m);
-  const stats = computeStats(m, E, wet);
-  const svgs = { plan: sheetPlan(m), elec: sheetElec(m, E), plumb: sheetPlumb(m, wet) };
-  return { m: m, E: E, wet: wet, stats: stats, svgs: svgs, html: buildHtml(m, svgs, E, wet, stats) };
-}
-
-export async function handleArch(env, body, prompt) {
-  let raw = null;
-  let provider = "local";
-  try {
-    const r = await chatFailover(env, [
-      { role: "system", content: PROG_SYS },
-      { role: "user", content: String(prompt).slice(0, 1500) }
-    ], { role: "reason", maxTokens: 900 });
-    raw = parseJson(r.content);
-    if (raw) provider = r.provider;
-  } catch (e) {
-    raw = null;
-  }
-  const prog = normalizeProgram(raw, prompt);
-  const out = buildFromProgram(prog);
-  const m = out.m, st = out.stats;
-  const lines = [];
-  lines.push("🏗️ **" + prog.title + "** — مخطط أولي جاهز (" + r1(m.W) + " × " + r1(m.D) + " م = " + r1(m.W * m.D) + " م²)");
-  lines.push("");
-  lines.push("**الغرف:** " + m.rooms.map(function (r) { return r.name + " (" + r1(r.areaReal) + " م²)"; }).join("، "));
-  lines.push("");
-  lines.push("- ⚡ كهرباء: " + st.lights + " نقطة إنارة، " + st.sockets + " قابس، " + st.acs + " مكيّف · قاطع رئيسي مقترح " + (st.main ? st.main + " A" : "ثلاثي الطور"));
-  lines.push("- 🚿 مياه عذبة: استهلاك ≈ " + st.lpd + " لتر/يوم · خزان ≈ " + st.tank + " لتر");
-  lines.push("- 🟤 صرف صحي: " + st.stacks + " عمود صرف · حفرة فنية ≥ " + st.septic + " م³ إن لم توجد شبكة");
-  m.warnings.forEach(function (w) { lines.push("- ⚠️ " + w); });
-  lines.push("");
-  lines.push("اضغط التبويبات داخل المخطط للتنقل بين المعماري والكهرباء والمياه والصرف. وللتعديل اكتب مثلاً: «زد غرفة نوم» أو «اجعل الأبعاد 12×10».");
-  lines.push("_تصميم أولي تقديري ولا يغني عن مهندس مرخّص._");
-  return {
-    success: true,
-    task: "agent",
-    agent: "ARCH_ENGINEER",
-    provider: provider,
-    content: lines.join("\n"),
-    plan: { title: prog.title, html: out.html }
-  };
 }
