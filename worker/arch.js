@@ -555,5 +555,134 @@ function furniture(cv, m, r) {
     }
   } else if (r.type === "kitchen") {
     cv.rect(r.x + 0.1, r.y + r.d - 0.6, r.w - 0.2, 0.5, cls);
+    const hx = r.x + r.w * 0.3;
+    cv.rect(hx - 0.3, r.y + r.d - 0.55, 0.6, 0.4, cls);
+    [[-0.12, -0.08], [0.12, -0.08], [-0.12, 0.08], [0.12, 0.08]].forEach(function (p) {
+      cv.circle(hx + p[0], r.y + r.d - 0.35 + p[1], 0.07, cls);
+    });
+    r.hob = { x: hx, y: r.y + r.d - 0.35 };
+    cv.rect(r.xe - 0.85, r.y + 0.1, 0.7, 0.7, cls);
+    r.fridge = { x: r.xe - 0.5, y: r.y + 0.45 };
+    r.labelY = r.y + r.d / 2 - 0.2;
+  } else if (r.type === "office") {
+    if (r.w >= 2.5) cv.rect(r.x + 0.2, r.y + 0.15, Math.min(1.6, r.w - 0.5), 0.7, cls);
+  }
+}
+
+function drawFixture(cv, o) {
+  const r = o.room;
+  const Y = o.Y;
+  o.items.forEach(function (it) {
+    const y0 = Y(it.t0), y1 = Y(it.t1);
+    const top = Math.min(y0, y1), h = Math.abs(y1 - y0);
+    if (it.k === "wc") {
+      const tk = o.side === "N" ? top : top + h - 0.2;
+      cv.rect(it.x - 0.2, tk, 0.4, 0.2, "fix");
+      const by = o.side === "N" ? top + 0.2 : top;
+      cv.add('<ellipse cx="' + fx(it.x) + '" cy="' + fx(by + 0.25) + '" rx="' + fx(0.19) + '" ry="' + fx(0.25) + '" class="fix"/>');
+    } else if (it.k === "basin" || it.k === "sink") {
+      cv.rect(it.x - it.w / 2, top, it.w, h, "fix");
+      cv.circle(it.x, top + h / 2, 0.08, "fix");
+    } else if (it.k === "shower") {
+      cv.rect(it.x - 0.45, top, 0.9, h, "fix");
+      cv.line(it.x - 0.45, top, it.x + 0.45, top + h, "fix");
+      cv.circle(it.x, top + h / 2, 0.06, "fix");
+    } else if (it.k === "washer") {
+      cv.rect(it.x - 0.3, top, 0.6, h, "fix");
+      cv.circle(it.x, top + h / 2, 0.2, "fix");
+    } else if (it.k === "ksink") {
+      cv.rect(it.x - 0.45, top, 0.9, h, "fix");
+      cv.rect(it.x - 0.38, top + 0.05, 0.34, h - 0.1, "fix");
+      cv.rect(it.x + 0.04, top + 0.05, 0.34, h - 0.1, "fix");
+    }
+  });
+}
+
+function labelFor(cv, r, small) {
+  let cx = r.labelX !== undefined ? r.labelX : r.x + r.w / 2;
+  let cy = r.labelY !== undefined ? r.labelY : r.y + r.d / 2;
+  if (small) {
+    cx = r.x + r.w / 2;
+    cy = r.band === "priv" ? r.y + r.d - 0.55 : r.y + 0.95;
+  }
+  if (isWet(r) && r.type !== "kitchen" && r.labelY === undefined) cy = r.y + r.d / 2 + (sideOf(r) === "N" ? 0.9 : -0.9);
+  const free = r.labelX !== undefined ? (r.labelX - r.x) * 2 : r.w;
+  const base = small ? 14 : 19;
+  const fit = function (str) { return Math.max(11, Math.min(base, Math.floor(free * S * 0.9 / (Math.max(3, str.length) * 0.62)))); };
+  let lines = [r.name];
+  if (fit(r.name) < 15 && r.name.indexOf(" ") > 0 && r.name.length > 8) {
+    const i = r.name.indexOf(" ", Math.floor(r.name.length / 2) - 2);
+    const k = i > 0 ? i : r.name.indexOf(" ");
+    lines = [r.name.slice(0, k), r.name.slice(k + 1)];
+  }
+  if (small) lines = [r.name];
+  const fs = small ? Math.max(11, Math.min(13, fit(r.name))) : Math.min.apply(null, lines.map(fit));
+  const lh = fs / S * 1.15;
+  lines.forEach(function (ln, i) {
+    cv.text(cx, cy - 0.05 - (lines.length - 1 - i) * lh, ln, small ? "rn small" : "rn", 'text-anchor="middle" style="font-size:' + fs + 'px"');
+  });
+  if (small) return;
+  cv.text(cx, cy + 0.27, r1(r.areaReal) + " م²", "ra", 'text-anchor="middle"');
+  cv.text(cx, cy + 0.55, r1(r.w) + "×" + r1(r.d), "rd ltr", 'text-anchor="middle"');
+}
+
+function baseDraw(cv, m, o) {
+  const opt = o || {};
+  const W = m.W, D = m.D;
+  m.rooms.forEach(function (r) {
+    cv.rect(r.x, r.y, r.w, r.d, isWet(r) && r.type !== "kitchen" ? "floor wetf" : "floor");
+  });
+  if (m.hc > 0) cv.rect(0, m.yCorr, W, m.hc, "floor corr");
+  m.rooms.forEach(function (r) { cv.rect(r.x, r.y, r.w, r.d, "wall-in"); });
+  if (m.hc > 0) cv.rect(0, m.yCorr, W, m.hc, "wall-in");
+  cv.rect(0, 0, W, D, "wall-ex");
+  m.doors.forEach(function (d) { doorSym(cv, d); });
+  m.windows.forEach(function (w) { windowSym(cv, m, w); });
+  if (opt.furn) m.rooms.forEach(function (r) { furniture(cv, m, r); });
+  if (opt.fixtures) {
+    m.rooms.forEach(function (r) {
+      const o2 = wetItems(m, r);
+      if (o2) drawFixture(cv, o2);
+    });
+  }
+  m.rooms.forEach(function (r) { labelFor(cv, r, opt.small); });
+  if (m.hc > 0) cv.text(W / 2, m.yCorr + m.hc / 2 + 0.07, "ممر", "ra", 'text-anchor="middle"');
+}
+
+function frame(cv, m, title, sub) {
+  const W = m.W, D = m.D;
+  cv.rect(-MG.l + 0.15, -MG.t + 0.15, W + MG.l + MG.r - 0.3, D + MG.t + MG.b - 0.3, "sheet");
+  const ty = D + MG.b - 1.45;
+  cv.rect(-MG.l + 0.15, ty, W + MG.l + MG.r - 0.3, 1.3, "tb");
+  cv.text(W / 2 + 0.4, ty + 0.55, title, "tt", 'text-anchor="middle"');
+  cv.text(W / 2 + 0.4, ty + 1.0, sub, "ts", 'text-anchor="middle"');
+  const nx = W + 3.0, ny = -1.75;
+  cv.path("M " + fx(nx) + " " + fx(ny - 0.5) + " L " + fx(nx + 0.2) + " " + fx(ny + 0.35) + " L " + fx(nx) + " " + fx(ny + 0.15) + " L " + fx(nx - 0.2) + " " + fx(ny + 0.35) + " Z", "north");
+  cv.text(nx, ny - 0.62, "N", "dimt", 'text-anchor="middle"');
+  const sx = W - 4.2, sy = D + MG.b - 1.9;
+  cv.line(sx, sy, sx + 4, sy, "dim");
+  for (let i = 0; i <= 4; i++) cv.line(sx + i, sy - 0.1, sx + i, sy + 0.1, "dim");
+  cv.text(sx, sy + 0.38, "0", "dimt", 'text-anchor="middle"');
+  cv.text(sx + 4, sy + 0.38, "4 م", "dimt", 'text-anchor="middle"');
+}
+
+export function sheetPlan(m) {
+  const cv = new Cv();
+  const W = m.W, D = m.D;
+  baseDraw(cv, m, { furn: true, fixtures: true });
+  dimH(cv, 0, W, -1.7, r1(W) + " م");
+  const top = m.priv.slice();
+  if (top.length > 1) top.forEach(function (r) { dimH(cv, r.x, r.xe, -0.9, r1(r.w)); });
+  dimV(cv, 0, D, -1.0, r1(D) + " م");
+  if (m.hc > 0) {
+    dimV(cv, 0, m.hPriv, -1.8, r1(m.hPriv));
+    dimV(cv, m.yPub, D, -1.8, r1(m.hPub));
+  }
+  const bot = m.pub.slice();
+  if (bot.length > 1) bot.forEach(function (r) { dimH(cv, r.x, r.xe, D + 1.0, r1(r.w)); });
+  cv.text(W / 2, D + 1.9, "الواجهة الأمامية (جنوباً)", "dimt", 'text-anchor="middle"');
+  frame(cv, m, m.prog.title + " — المخطط المعماري (الطابق الأرضي)", "المساحة المبنية " + r1(W * D) + " م² · الأبعاد الداخلية تقريبية · المقياس تقريبي");
+  return svgWrap(m, cv.o.join(""), "svg-plan");
+}
 
     
