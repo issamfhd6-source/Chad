@@ -15,7 +15,7 @@ const SUBJECT_RE = /(بيت|منزل|شقة|فيلا|دار|مبنى|عمارة|
 
 export function wantsDrawing(prompt) {
   const p = String(prompt || "");
-  
+  if (EDITOR_RE.test(p)) return true;
   return DRAW_RE.test(p) && (SUBJECT_RE.test(p) || /\d+\s*[xX×*]\s*\d+/.test(p) || /(كهرباء|صرف|مياه|سباكة|plumbing|electrical)/i.test(p));
 }
 
