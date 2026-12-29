@@ -143,7 +143,7 @@ const JS = [
   "function syncProps(){var it=sel?find(sel.kind,sel.id):null;if(!it){selBox.style.display='none';return;}selBox.style.display='flex';",
   "pName.style.display=sel.kind==='open'?'none':'inline-block';pD.parentNode.style.display=sel.kind==='open'?'none':'flex';pH.parentNode.style.display=sel.kind==='room'?'flex':'none';pCol.style.display=sel.kind==='room'?'inline-block':'none';pRot.style.display=sel.kind==='room'?'none':'inline-block';",
   "pName.value=sel.kind==='room'?it.name:(it.label||'');pW.value=toU(it.w);pD.value=toU(it.d||1);if(sel.kind==='room'){pH.value=toU(it.h||state.meta.wallH);pCol.value=it.color||'#e0f2fe';}}",
-  "function render(){svg.innerHTML='';setVB();if(mode3d){render3D();calcStats();syncProps();return;}var bw=Math.max(18,state.meta.plotW+4),bd=Math.max(14,state.meta.plotL+4);var defs=el('defs',{});",
+  function render(){svg.innerHTML='';setVB();if(mode3d){render3D();calcStats();syncProps();return;}var bw=Math.max(18,state.meta.plotW+4),bd=Math.max(14,state.meta.plotL+4);var defs=el('defs',{});",
   "var gc1=darkCv?'#1e3a5f':'#e2e8f0',gc2=darkCv?'#2b4d77':'#cbd5e1';",
   "var p1g=el('pattern',{id:'g1',width:S*0.5,height:S*0.5,patternUnits:'userSpaceOnUse'});p1g.appendChild(el('path',{d:'M '+(S*0.5)+' 0 L 0 0 0 '+(S*0.5),fill:'none',stroke:gc1,'stroke-width':0.9}));defs.appendChild(p1g);",
   "var p2g=el('pattern',{id:'g2',width:S,height:S,patternUnits:'userSpaceOnUse'});p2g.appendChild(el('rect',{width:S,height:S,fill:'url(#g1)'}));p2g.appendChild(el('path',{d:'M '+S+' 0 L 0 0 0 '+S,fill:'none',stroke:gc2,'stroke-width':1.3}));defs.appendChild(p2g);svg.appendChild(defs);",
@@ -156,4 +156,93 @@ const JS = [
   "var t2=el('text',{x:(r.x+r.w/2)*S,y:(r.y+r.d/2+0.36)*S,'text-anchor':'middle','font-size':10.5,'font-weight':'600',fill:darkCv?'#99f6e4':'#334155'});t2.textContent=toU(r.w)+'×'+toU(r.d)+'×'+toU(r.h||state.meta.wallH)+' '+uLbl();grp.appendChild(t2);",
   "if(isSel){grp.appendChild(el('rect',{x:(r.x+r.w)*S-10,y:(r.y+r.d)*S-10,width:20,height:20,rx:5,fill:'#14b8a6',stroke:'#fff','stroke-width':2,'data-handle':'resize','data-kind':'room','data-id':r.id,style:'cursor:nwse-resize'}));}",
   "svg.appendChild(grp);});",
-  
+  "state.furn.forEach(function(f){drawFurn(f,sel&&sel.kind==='furn'&&sel.id===f.id);});",
+  "state.openings.forEach(function(o){drawOpen(o,sel&&sel.kind==='open'&&sel.id===o.id);});",
+  "calcStats();syncProps();}",
+  "svg.addEventListener('pointerdown',function(ev){if(mode3d)return;var pt=ptOf(ev);if(ruler){svg.appendChild(el('circle',{cx:pt.x*S,cy:pt.y*S,r:6,fill:'#f43f5e','class':'r-mark'}));if(!p1){p1=pt;rOut.textContent='اختر النقطة الثانية';}else{svg.appendChild(el('line',{x1:p1.x*S,y1:p1.y*S,x2:pt.x*S,y2:pt.y*S,stroke:'#f43f5e','stroke-width':2.5,'stroke-dasharray':'6 4','class':'r-mark'}));rOut.textContent='📏 '+fmtU(Math.hypot(pt.x-p1.x,pt.y-p1.y));p1=null;}return;}",
+  "var t=ev.target,grp=t.closest?t.closest('[data-id]'):null;if(!grp){sel=null;render();return;}var kind=grp.getAttribute('data-kind'),id=grp.getAttribute('data-id'),it=find(kind,id);if(!it)return;sel={kind:kind,id:id};pushH();drag={kind:kind,id:id,mode:(t.getAttribute&&t.getAttribute('data-handle')==='resize')?'resize':'move',sx:pt.x,sy:pt.y,ox:it.x,oy:it.y,ow:it.w,od:it.d||1};if(svg.setPointerCapture)svg.setPointerCapture(ev.pointerId);render();});",
+  "svg.addEventListener('pointermove',function(ev){if(!drag||mode3d)return;var it=find(drag.kind,drag.id);if(!it)return;var pt=ptOf(ev),dx=pt.x-drag.sx,dy=pt.y-drag.sy;if(drag.mode==='move'){it.x=sn(drag.ox+dx);it.y=sn(drag.oy+dy);}else{it.w=Math.max(1,sn(drag.ow+dx));it.d=Math.max(1,sn(drag.od+dy));}render();});",
+  "function endD(){drag=null;}svg.addEventListener('pointerup',endD);svg.addEventListener('pointercancel',endD);",
+  "g('btn-full').onclick=function(){document.body.classList.toggle('full-mode');var el=document.documentElement;if(document.body.classList.contains('full-mode')&&el.requestFullscreen){el.requestFullscreen().catch(function(){});}else if(document.fullscreenElement&&document.exitFullscreen){document.exitFullscreen().catch(function(){});}};",
+  "g('btn-3d').onclick=function(){mode3d=!mode3d;g('btn-3d').classList.toggle('on',mode3d);render();};",
+  "g('btn-room').onclick=function(){pushH();var t=g('add-room').value.split('|'),id='r'+(++uid);state.rooms.push({id:id,name:t[0],x:sn(0.5+(state.rooms.length%4)*0.5),y:sn(0.5+(state.rooms.length%3)*0.5),w:parseFloat(t[1]),d:parseFloat(t[2]),h:state.meta.wallH,color:t[3]});sel={kind:'room',id:id};render();};",
+  "g('btn-furn').onclick=function(){pushH();var t=g('add-furn').value.split('|'),id='f'+(++uid);state.furn.push({id:id,type:t[0],label:t[1],x:1,y:1,w:parseFloat(t[2]),d:parseFloat(t[3]),rot:0});sel={kind:'furn',id:id};render();};",
+  "g('btn-op').onclick=function(){pushH();var t=g('add-op').value.split('|'),id='o'+(++uid);state.openings.push({id:id,type:t[0],x:2,y:2,w:parseFloat(t[1]),rot:0});sel={kind:'open',id:id};render();};",
+  "g('btn-undo').onclick=function(){if(!hist.length)return;fut.push(cl(state));state=hist.pop();sel=null;syncMetaUi();render();};",
+  "g('btn-redo').onclick=function(){if(!fut.length)return;hist.push(cl(state));state=fut.pop();sel=null;syncMetaUi();render();};",
+  "g('btn-zi').onclick=function(){zoom=Math.min(2.6,r1(zoom+0.2));setVB();};g('btn-zo').onclick=function(){zoom=Math.max(0.5,r1(zoom-0.2));setVB();};g('btn-zr').onclick=function(){zoom=1;setVB();};",
+  "g('btn-snap').onclick=function(){snap=snap===0.5?0.25:(snap===0.25?0:0.5);g('btn-snap').textContent=snap>0?'تثبيت '+fmtU(snap):'حر';};",
+  "g('btn-unit').onclick=function(){unit=unit==='m'?'cm':'m';g('btn-unit').classList.toggle('on',unit==='cm');var st=unit==='cm'?'5':'0.25';pW.step=st;pD.step=st;mW.step=st;mL.step=st;pH.step=unit==='cm'?'5':'0.1';mH.step=unit==='cm'?'5':'0.1';syncMetaUi();render();};",
+  "g('btn-theme').onclick=function(){darkCv=!darkCv;document.body.classList.toggle('dark-cv',darkCv);render();};",
+  "g('btn-ruler').onclick=function(){ruler=!ruler;p1=null;g('btn-ruler').classList.toggle('on',ruler);svg.querySelectorAll('.r-mark').forEach(function(n){n.remove();});rOut.textContent=ruler?'اضغط نقطتين للقياس':'';};",
+  "g('btn-lf').onclick=function(){g('btn-lf').classList.toggle('on');document.body.classList.toggle('hide-furn');};",
+  "g('btn-ld').onclick=function(){g('btn-ld').classList.toggle('on');document.body.classList.toggle('hide-dim');};",
+  "g('btn-lo').onclick=function(){g('btn-lo').classList.toggle('on');document.body.classList.toggle('hide-op');};",
+  "g('btn-print').onclick=function(){window.print();};",
+  "[mW,mL,mH,mF,mT,mC].forEach(function(inp){inp.oninput=function(){readMetaUi();render();};});",
+  "pName.oninput=function(){var it=sel?find(sel.kind,sel.id):null;if(!it)return;if(sel.kind==='room')it.name=pName.value;else it.label=pName.value;render();};",
+  "pW.oninput=function(){var it=sel?find(sel.kind,sel.id):null;if(!it)return;it.w=Math.max(0.5,frU(pW.value)||1);render();};",
+  "pD.oninput=function(){var it=sel?find(sel.kind,sel.id):null;if(!it||sel.kind==='open')return;it.d=Math.max(0.5,frU(pD.value)||1);render();};",
+  "pH.oninput=function(){var it=sel?find(sel.kind,sel.id):null;if(!it||sel.kind!=='room')return;it.h=Math.max(2.2,Math.min(6,frU(pH.value)||state.meta.wallH));render();};",
+  "pCol.oninput=function(){var it=sel?find(sel.kind,sel.id):null;if(!it||sel.kind!=='room')return;it.color=pCol.value;render();};",
+  "pRot.onclick=function(){var it=sel?find(sel.kind,sel.id):null;if(!it||sel.kind==='room')return;pushH();it.rot=((it.rot||0)+90)%360;render();};",
+  "pDup.onclick=function(){var it=sel?find(sel.kind,sel.id):null;if(!it)return;pushH();var cp=cl(it);cp.id=(sel.kind[0])+(++uid);cp.x=r1(cp.x+0.5);cp.y=r1(cp.y+0.5);arrOf(sel.kind).push(cp);sel={kind:sel.kind,id:cp.id};render();};",
+  "pDel.onclick=function(){if(!sel)return;pushH();var a=arrOf(sel.kind);for(var i=0;i<a.length;i++){if(a[i].id===sel.id){a.splice(i,1);break;}}sel=null;render();};",
+  "document.querySelectorAll('.tabs button').forEach(function(b){b.onclick=function(){document.querySelectorAll('.tabs button').forEach(function(x){x.classList.remove('on');});document.querySelectorAll('.pane').forEach(function(x){x.classList.remove('on');});b.classList.add('on');g('pane-'+b.dataset.p).classList.add('on');};});",
+  "function getSv(){try{var raw=localStorage.getItem(SKEY);var a=raw?JSON.parse(raw):[];return Array.isArray(a)?a:[];}catch(e){return null;}}",
+  "function setSv(a){try{localStorage.setItem(SKEY,JSON.stringify(a));return true;}catch(e){return false;}}",
+  "function renderSv(){var a=getSv();if(a===null){sList.innerHTML='';msgEl.textContent='التخزين المحلي مقيد هنا، استخدم تصدير/استيراد JSON.';return;}if(!a.length){sList.innerHTML='<div class=mut>لا توجد مخططات محفوظة بعد.</div>';return;}sList.innerHTML='';a.forEach(function(it,idx){var row=document.createElement('div');row.className='svrow';var sp=document.createElement('span');sp.textContent=it.title;var l=document.createElement('button');l.textContent='تحميل';l.className='pri';l.onclick=function(){pushH();state={title:it.title||'مخطط',meta:Object.assign({},defMeta,it.meta||{}),rooms:cl(it.rooms||[]),furn:cl(it.furn||[]),openings:cl(it.openings||[])};sel=null;syncMetaUi();render();msgEl.textContent='تم تحميل '+it.title;};var d=document.createElement('button');d.textContent='حذف';d.className='del';d.onclick=function(){var a2=getSv()||[];a2.splice(idx,1);setSv(a2);renderSv();};row.appendChild(sp);row.appendChild(l);row.appendChild(d);sList.appendChild(row);});}",
+  "g('btn-save').onclick=function(){var a=getSv();if(a===null){msgEl.textContent='استخدم تصدير JSON للنسخ.';return;}var cp=cl(state);cp.title=sName.value.trim()||'مخطط محفوظ';a.unshift(cp);if(a.length>15)a=a.slice(0,15);if(setSv(a)){msgEl.textContent='تم الحفظ: '+cp.title;renderSv();}};",
+  "g('btn-exp').onclick=function(){jBox.value=JSON.stringify(state);jBox.select();msgEl.textContent='تم توليد JSON أدناه — انسخه.';};",
+  "g('btn-imp').onclick=function(){try{var o=JSON.parse(jBox.value);if(!o||!Array.isArray(o.rooms))throw new Error('bad');pushH();state={title:String(o.title||'مخطط مستورد'),meta:Object.assign({},defMeta,o.meta||{}),rooms:o.rooms,furn:Array.isArray(o.furn)?o.furn:[],openings:Array.isArray(o.openings)?o.openings:[]};sel=null;syncMetaUi();render();msgEl.textContent='تم الاستيراد بنجاح.';}catch(e){msgEl.textContent='JSON غير صالح.';}};",
+  "sName.value=state.title;syncMetaUi();render();renderSv();",
+  "})()"
+].join("");
+
+export function buildEditorHtml(initialPlan) {
+  const plan = initialPlan && Array.isArray(initialPlan.rooms) && initialPlan.rooms.length
+    ? { title: initialPlan.title || "مخطط هندسي", meta: initialPlan.meta || DEFAULT_PLAN.meta, rooms: initialPlan.rooms, furn: initialPlan.furn || [], openings: initialPlan.openings || [] }
+    : DEFAULT_PLAN;
+  const initJson = JSON.stringify(plan).replace(/</g, "\\u003c");
+  const scriptCode = JS.replace("__INIT__", initJson);
+  const body =
+    "<div class=\"hdr\"><h1>🏗️ استوديو المخططات v3</h1><div class=\"hdr-act\"><span class=\"badge\">0 توكنز</span><button id=\"btn-full\">⛶ صفحة كاملة</button></div></div>" +
+    "<div class=\"toolbar\">" +
+    "<select id=\"add-room\"><option value=\"صالة|5|4|#e0f2fe\">صالة 5×4</option><option value=\"غرفة نوم|4|3.5|#dcfce7\">غرفة نوم 4×3.5</option><option value=\"مجلس|5|4.5|#fce7f3\">مجلس 5×4.5</option><option value=\"مطبخ|3.5|3|#fef3c7\">مطبخ 3.5×3</option><option value=\"حمام|2.5|2|#ede9fe\">حمام 2.5×2</option><option value=\"ممر|4|1.5|#f1f5f9\">ممر 4×1.5</option></select>" +
+    "<button id=\"btn-room\" class=\"pri\">+ غرفة</button>" +
+    "<select id=\"add-furn\"><option value=\"bed|سرير|2|1.8\">🛏 سرير</option><option value=\"sofa|كنبة|2.4|0.95\">🛋 كنبة</option><option value=\"table|طاولة|1.8|1\">🍽 طاولة</option><option value=\"kitchen|مطبخ|2.8|0.65\">🍳 مطبخ</option><option value=\"bath|حوض|0.75|1.6\">🛁 حوض</option><option value=\"stair|درج|1.4|3\">🪜 درج</option><option value=\"wardrobe|دولاب|1.8|0.55\">🚪 دولاب</option></select>" +
+    "<button id=\"btn-furn\">+ أثاث</button>" +
+    "<select id=\"add-op\"><option value=\"door|0.9\">🚪 باب</option><option value=\"window|1.4\">🪟 نافذة</option></select>" +
+    "<button id=\"btn-op\">+ فتحة</button>" +
+    "<button id=\"btn-3d\">🧊 3D</button><button id=\"btn-undo\">↩</button><button id=\"btn-redo\">↪</button>" +
+    "<button id=\"btn-zi\">+</button><button id=\"btn-zo\">-</button><button id=\"btn-zr\">⟲</button>" +
+    "<button id=\"btn-ruler\">📏</button><button id=\"btn-unit\">الوحدة: م</button><button id=\"btn-snap\">تثبيت 0.5 م</button>" +
+    "<button id=\"btn-lf\" class=\"on\">أثاث</button><button id=\"btn-ld\" class=\"on\">أبعاد</button><button id=\"btn-lo\" class=\"on\">فتحات</button>" +
+    "<button id=\"btn-theme\">🌓</button><button id=\"btn-print\">🖨️</button></div>" +
+    "<div class=\"stats\"><span id=\"sum\"></span><span id=\"r-out\" class=\"rout\"></span></div>" +
+    "<div class=\"stage\"><svg id=\"cv\" xmlns=\"http://www.w3.org/2000/svg\"></svg></div>" +
+    "<div id=\"sel-box\" class=\"card\" style=\"display:none;margin:8px\"><h3>تعديل العنصر المحدد</h3>" +
+    "<input id=\"p-name\" class=\"txt\" placeholder=\"الاسم\">" +
+    "<label>عرض <input id=\"p-w\" class=\"num\" type=\"number\" step=\"0.25\" min=\"0.5\"></label>" +
+    "<label>طول <input id=\"p-d\" class=\"num\" type=\"number\" step=\"0.25\" min=\"0.5\"></label>" +
+    "<label>ارتفاع <input id=\"p-h\" class=\"num\" type=\"number\" step=\"0.1\" min=\"2.2\" max=\"6\"></label>" +
+    "<input id=\"p-col\" type=\"color\" value=\"#e0f2fe\">" +
+    "<button id=\"p-rot\">↻ 90°</button><button id=\"p-dup\">⎘ نسخ</button><button id=\"p-del\" class=\"del\">🗑 حذف</button></div>" +
+    "<div class=\"tabs\"><button data-p=\"spec\" class=\"on\">⚙️ المواصفات</button><button data-p=\"qty\">📊 الكميات</button><button data-p=\"save\">💾 الحفظ</button></div>" +
+    "<div id=\"pane-spec\" class=\"pane on\"><div class=\"card\"><h3>أبعاد الأرض والمبنى (تؤثر فوراً على 3D والكميات)</h3><div class=\"mgrid\">" +
+    "<label><span id=\"lw\">عرض الأرض (م)</span><input id=\"m-w\" type=\"number\" step=\"0.5\" min=\"3\"></label>" +
+    "<label><span id=\"ll\">طول الأرض (م)</span><input id=\"m-l\" type=\"number\" step=\"0.5\" min=\"3\"></label>" +
+    "<label><span id=\"lh\">ارتفاع الطابق (م)</span><input id=\"m-h\" type=\"number\" step=\"0.1\" min=\"2.2\" max=\"6\"></label>" +
+    "<label>عدد الطوابق<select id=\"m-f\"><option value=\"1\">1 طابق</option><option value=\"2\">2 طابقين</option><option value=\"3\">3 طوابق</option><option value=\"4\">4 طوابق</option></select></label>" +
+    "<label>سمك الجدار<select id=\"m-t\"><option value=\"0.15\">15 سم (بلوك 15)</option><option value=\"0.2\">20 سم (بلوك 20)</option></select></label>" +
+    "<label>سعر المتر التقديري (اختياري)<input id=\"m-c\" type=\"number\" step=\"10\" min=\"0\" placeholder=\"0\"></label>" +
+    "</div></div></div>" +
+    "<div id=\"pane-qty\" class=\"pane\"><div class=\"card\"><h3>حسابات هندسية فورية (م² + م³ + خرسانة + تكييف)</h3><div id=\"q-grid\" class=\"qgrid\"></div></div></div>" +
+    "<div id=\"pane-save\" class=\"pane\"><div class=\"card\"><h3>حفظ وتحميل المخططات محلياً</h3>" +
+    "<input id=\"s-name\" class=\"txt\" placeholder=\"اسم المخطط\">" +
+    "<button id=\"btn-save\" class=\"pri\">💾 حفظ</button><button id=\"btn-exp\">تصدير JSON</button><button id=\"btn-imp\">استيراد JSON</button>" +
+    "<div id=\"msg\" class=\"mut\"></div><div id=\"s-list\" style=\"width:100%\"></div>" +
+    "<textarea id=\"json-box\" class=\"jsonbox\" placeholder=\"JSON للتصدير أو الاستيراد\"></textarea></div></div>" +
+    "<script>" + scriptCode + "</script>";
+  return '<!doctype html><html dir="rtl" lang="ar"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no"><title>' + esc(plan.title) + "</title><style>" + CSS + "</style></head><body>" + body + "</body></html>";
+}
