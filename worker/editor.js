@@ -179,4 +179,35 @@ export function buildEditorHtml(initialPlan) {
   const initJson = JSON.stringify(plan).replace(/</g, "\\u003c");
   const scriptCode = JS.replace("__INIT__", initJson);
   const body =
+    "<div class=\"hdr\"><h1>🏗️ استوديو المخططات الهندسية</h1><span class=\"badge\">v2 · 0 توكنز</span></div>" +
+    "<div class=\"toolbar\">" +
+    "<select id=\"add-room\"><option value=\"صالة|5|4|#e0f2fe\">صالة 5×4</option><option value=\"غرفة نوم|4|3.5|#dcfce7\">غرفة نوم 4×3.5</option><option value=\"مجلس|5|4.5|#fce7f3\">مجلس 5×4.5</option><option value=\"مطبخ|3.5|3|#fef3c7\">مطبخ 3.5×3</option><option value=\"حمام|2.5|2|#ede9fe\">حمام 2.5×2</option><option value=\"ممر|4|1.5|#f1f5f9\">ممر 4×1.5</option></select>" +
+    "<button id=\"btn-room\" class=\"pri\">+ غرفة</button>" +
+    "<select id=\"add-furn\"><option value=\"bed|سرير|2|1.8\">🛏 سرير</option><option value=\"sofa|كنبة|2.4|0.95\">🛋 كنبة</option><option value=\"table|طاولة|1.8|1\">🍽 طاولة</option><option value=\"kitchen|مطبخ|2.8|0.65\">🍳 مطبخ</option><option value=\"bath|حوض|0.75|1.6\">🛁 حوض</option><option value=\"stair|درج|1.4|3\">🪜 درج</option><option value=\"wardrobe|دولاب|1.8|0.55\">🚪 دولاب</option></select>" +
+    "<button id=\"btn-furn\">+ أثاث</button>" +
+    "<select id=\"add-op\"><option value=\"door|0.9\">🚪 باب</option><option value=\"window|1.4\">🪟 نافذة</option></select>" +
+    "<button id=\"btn-op\">+ فتحة</button>" +
+    "<button id=\"btn-undo\">↩</button><button id=\"btn-redo\">↪</button>" +
+    "<button id=\"btn-zi\">+</button><button id=\"btn-zo\">-</button><button id=\"btn-zr\">⟲</button>" +
+    "<button id=\"btn-ruler\">📏 مسطرة</button><button id=\"btn-snap\">تثبيت 0.5م</button>" +
+    "<button id=\"btn-lf\" class=\"on\">أثاث</button><button id=\"btn-ld\" class=\"on\">أبعاد</button><button id=\"btn-lo\" class=\"on\">فتحات</button>" +
+    "<button id=\"btn-theme\">🌓</button><button id=\"btn-print\">🖨️</button></div>" +
+    "<div class=\"stats\"><span id=\"sum\"></span><span id=\"r-out\" class=\"rout\"></span></div>" +
+    "<div class=\"stage\"><svg id=\"cv\" xmlns=\"http://www.w3.org/2000/svg\"></svg></div>" +
+    "<div id=\"sel-box\" class=\"card\" style=\"display:none;margin:8px\"><h3>تعديل العنصر المحدد (اسحب المربع الأخضر بالزاوية لتغيير الحجم)</h3>" +
+    "<input id=\"p-name\" class=\"txt\" placeholder=\"الاسم\">" +
+    "<label>عرض <input id=\"p-w\" class=\"num\" type=\"number\" step=\"0.25\" min=\"0.5\"></label>" +
+    "<label>عمق <input id=\"p-d\" class=\"num\" type=\"number\" step=\"0.25\" min=\"0.5\"></label>" +
+    "<input id=\"p-col\" type=\"color\" value=\"#e0f2fe\">" +
+    "<button id=\"p-rot\">↻ 90°</button><button id=\"p-dup\">⎘ نسخ</button><button id=\"p-del\" class=\"del\">🗑 حذف</button></div>" +
+    "<div class=\"tabs\"><button data-p=\"qty\" class=\"on\">📊 الكميات التلقائية</button><button data-p=\"save\">💾 الحفظ والنسخ</button></div>" +
+    "<div id=\"pane-qty\" class=\"pane on\"><div class=\"card\"><h3>حسابات هندسية فورية (بدون AI)</h3><div id=\"q-grid\" class=\"qgrid\"></div></div></div>" +
+    "<div id=\"pane-save\" class=\"pane\"><div class=\"card\"><h3>حفظ وتحميل المخططات محلياً</h3>" +
+    "<input id=\"s-name\" class=\"txt\" placeholder=\"اسم المخطط\">" +
+    "<button id=\"btn-save\" class=\"pri\">💾 حفظ</button><button id=\"btn-exp\">تصدير JSON</button><button id=\"btn-imp\">استيراد JSON</button>" +
+    "<div id=\"msg\" class=\"mut\"></div><div id=\"s-list\" style=\"width:100%\"></div>" +
+    "<textarea id=\"json-box\" class=\"jsonbox\" placeholder=\"JSON للتصدير أو الاستيراد\"></textarea></div></div>" +
+    "<script>" + scriptCode + "</script>";
+  return '<!doctype html><html dir="rtl" lang="ar"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no"><title>' + esc(plan.title) + "</title><style>" + CSS + "</style></head><body>" + body + "</body></html>";
+}
     
