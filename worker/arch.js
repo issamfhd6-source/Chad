@@ -685,4 +685,129 @@ export function sheetPlan(m) {
   return svgWrap(m, cv.o.join(""), "svg-plan");
 }
 
+// ===================== الكهرباء =====================
+const CKT = [
+  { id: "L1", name: "إنارة الجناح العام والممر", color: "#d97706", br: "10 A", cab: "1.5 مم²" },
+  { id: "L2", name: "إنارة جناح النوم", color: "#f59e0b", br: "10 A", cab: "1.5 مم²" },
+  { id: "P1", name: "قوابس الصالة والسفرة والممر", color: "#dc2626", br: "16 A", cab: "2.5 مم²" },
+  { id: "P2", name: "قوابس غرف النوم والمكتب", color: "#ef4444", br: "16 A", cab: "2.5 مم²" },
+  { id: "P3", name: "قوابس الحمامات والغسيل (RCD)", color: "#be123c", br: "16 A + RCD 30mA", cab: "2.5 مم²" },
+  { id: "K1", name: "قوابس المطبخ والبراد", color: "#7c3aed", br: "20 A", cab: "4 مم²" },
+  { id: "K2", name: "الطبّاخ/الفرن (دائرة مستقلة)", color: "#6d28d9", br: "32 A", cab: "6 مم²" },
+  { id: "AC1", name: "مكيفات الجناح العام", color: "#0d9488", br: "20 A لكل مكيّف", cab: "4 مم²" },
+  { id: "AC2", name: "مكيفات جناح النوم", color: "#14b8a6", br: "20 A لكل مكيّف", cab: "4 مم²" },
+  { id: "WH", name: "سخانات المياه", color: "#475569", br: "20 A لكل سخان", cab: "4 مم²" }
+];
+
+function ringOf(r, inset) {
+  return { x0: r.x + inset, y0: r.y + inset, x1: r.xe - inset, y1: r.y + r.d - inset };
+}
+
+function ringLen(g) {
+  return 2 * ((g.x1 - g.x0) + (g.y1 - g.y0));
+}
+
+function ringPt(g, t) {
+  const w = g.x1 - g.x0, h = g.y1 - g.y0, P = 2 * (w + h);
+  let u = ((t % P) + P) % P;
+  if (u <= w) return [g.x0 + u, g.y0];
+  u -= w;
+  if (u <= h) return [g.x1, g.y0 + u];
+  u -= h;
+  if (u <= w) return [g.x1 - u, g.y1];
+  u -= w;
+  return [g.x0, g.y1 - u];
+}
+
+function ringParam(g, x, y) {
+  const w = g.x1 - g.x0, h = g.y1 - g.y0;
+  const cx = clamp(x, g.x0, g.x1), cy = clamp(y, g.y0, g.y1);
+  const dT = Math.abs(cy - g.y0), dB = Math.abs(cy - g.y1), dL = Math.abs(cx - g.x0), dR = Math.abs(cx - g.x1);
+  const mn = Math.min(dT, dB, dL, dR);
+  if (mn === dT) return cx - g.x0;
+  if (mn === dR) return w + (cy - g.y0);
+  if (mn === dB) return w + h + (g.x1 - cx);
+  return 2 * w + h + (g.y1 - cy);
+}
+
+function ringWalk(g, t0, t1) {
+  const w = g.x1 - g.x0, h = g.y1 - g.y0, P = 2 * (w + h);
+  const corners = [0, w, w + h, 2 * w + h];
+  const pts = [ringPt(g, t0)];
+  let a = t0, b = t1;
+  if (b < a) b += P;
+  for (let k = Math.floor(a / P); k <= Math.floor(b / P) + 1; k++) {
+    corners.forEach(function (c) {
+      const tt = c + k * P;
+      if (tt > a + 0.001 && tt < b - 0.001) pts.push(ringPt(g, tt));
+    });
+  }
+  pts.push(ringPt(g, t1));
+  return pts;
+}
+
+function doorSpanOnRing(r, g, d, margin) {
+  if (!d) return null;
+  const x1 = d.x - margin, x2 = d.x + d.w + margin;
+  const a = ringParam(g, x1, d.y), b = ringParam(g, x2, d.y);
+  return [Math.min(a, b), Math.max(a, b)];
+}
+
+export function elecModel(m) {
+  const E = { lights: [], switches: [], outlets: [], acs: [], specials: [], db: { x: 0.33, y: m.trunkY }, byCkt: {}, rooms: {} };
+  CKT.forEach(function (c) { E.byCkt[c.id] = []; });
+  const W = m.W;
+  const cnt = { master: 5, bedroom: 4, office: 4, living: 5, majlis: 5, dining: 2, kitchen: 5, bathroom: 1, wc: 0, laundry: 2, storage: 1 };
+  const acTypes = { living: 1, majlis: 1, master: 1, bedroom: 1, office: 1 };
+  m.rooms.forEach(function (r) {
+    const wet = r.type === "bathroom" || r.type === "wc" || r.type === "laundry";
+    const lc = r.band === "priv" ? "L2" : "L1";
+    const sc = wet ? "P3" : (r.type === "kitchen" ? "K1" : (r.band === "priv" ? "P2" : "P1"));
+    const ac = r.band === "priv" ? "AC2" : "AC1";
+    const ent = r.door ? { x: r.door.x + r.door.w / 2, wallY: r.door.y, side: r.door.wall } : { x: r.x + r.w / 2, wallY: r.band === "priv" ? r.y + r.d : r.y, side: r.band === "priv" ? "S" : "N" };
+    const info = { r: r, lc: lc, sc: sc, ac: ac, ent: ent, lights: [], outlets: [], sw: null, acp: null, special: [] };
+    E.rooms[r.id] = info;
+    let nx = Math.max(1, Math.round(r.w / 3.6)), ny = Math.max(1, Math.round(r.d / 3.6));
+    if (wet) { nx = 1; ny = 1; }
+    for (let i = 0; i < nx; i++) for (let j = 0; j < ny; j++) {
+      const L = { x: r.x + (i + 0.5) * r.w / nx, y: r.y + (j + 0.5) * r.d / ny, room: r.id, ckt: lc };
+      info.lights.push(L);
+      E.lights.push(L);
+    }
+    const sy = ent.side === "S" ? r.y + r.d - 0.14 : r.y + 0.14;
+    const swx = r.door ? Math.min(r.xe - 0.3, r.door.x + r.door.w + 0.22) : r.x + 0.4;
+    info.sw = { x: swx, y: sy, room: r.id, ckt: lc };
+    E.switches.push(info.sw);
+    if (r.entry) {
+      const s2 = { x: r.entry.x + r.entry.w + 0.22, y: D_(m) - 0.14, room: r.id, ckt: lc };
+      E.switches.push(s2);
+    }
+    const k = cnt[r.type] === undefined ? 2 : cnt[r.type];
+    if (k > 0) {
+      const g = ringOf(r, 0.12);
+      const P = ringLen(g);
+      const spans = [];
+      [r.door, r.entry].forEach(function (d) {
+        const sp = doorSpanOnRing(r, g, d, 0.5);
+        if (sp) spans.push(sp);
+      });
+      const cand = [];
+      for (let t = 0.2; t < P; t += 0.4) {
+        const bad = spans.some(function (sp) { return t >= sp[0] && t <= sp[1]; });
+        if (!bad) cand.push(t);
+      }
+      const pick = Math.min(k, cand.length);
+      for (let i = 0; i < pick; i++) {
+        const t = cand[Math.floor((i + 0.5) * cand.length / pick)];
+        const p = ringPt(g, t);
+        const O = { x: p[0], y: p[1], room: r.id, ckt: sc, t: t };
+        info.outlets.push(O);
+        E.outlets.push(O);
+      }
+    }
+    if (acTypes[r.type]) {
+      const ay = r.band === "priv" ? r.y + 0.16 : r.y + r.d - 0.16;
+      const ax = r.band === "priv" ? r.x + 0.5 : r
+      
+
     
