@@ -807,7 +807,148 @@ export function elecModel(m) {
     }
     if (acTypes[r.type]) {
       const ay = r.band === "priv" ? r.y + 0.16 : r.y + r.d - 0.16;
-      const ax = r.band === "priv" ? r.x + 0.5 : r
-      
+      const ax = r.band === "priv" ? r.x + 0.5 : r.xe - 0.5;
+      info.acp = { x: ax, y: ay, room: r.id, ckt: ac };
+      E.acs.push(info.acp);
+    }
+    if (r.type === "kitchen") {
+      const hob = r.hob || { x: r.x + r.w * 0.3, y: r.y + r.d - 0.35 };
+      const fr = r.fridge || { x: r.xe - 0.5, y: r.y + 0.45 };
+      info.special.push({ k: "K", x: hob.x, y: hob.y - 0.5, ckt: "K2", room: r.id });
+      info.special.push({ k: "F", x: fr.x, y: fr.y + 0.5, ckt: "K1", room: r.id });
+    }
+    if (r.type === "bathroom") {
+      const wh = { x: r.xe - 0.35, y: sideOf(r) === "N" ? r.y + 1.7 : r.y + r.d - 1.7 };
+      info.special.push({ k: "WH", x: wh.x, y: wh.y, ckt: "WH", room: r.id });
+    }
+    if (r.type === "laundry") {
+      info.special.push({ k: "WM", x: r.xe - 0.7, y: sideOf(r) === "N" ? r.y + 0.9 : r.y + r.d - 0.9, ckt: "P3", room: r.id });
+    }
+    info.special.forEach(function (sp) { E.specials.push(sp); });
+  });
+  if (m.hc > 0) {
+    const n = Math.max(2, Math.round(m.W / 3));
+    for (let i = 0; i < n; i++) {
+      const L = { x: (i + 0.5) * m.W / n, y: m.yCorr + m.hc / 2, room: "corr", ckt: "L1" };
+      E.lights.push(L);
+      E.byCkt.L1.push(L);
+    }
+    for (let i = 0; i < 2; i++) {
+      const O = { x: i === 0 ? m.W * 0.3 : m.W * 0.75, y: m.yCorr + 0.14, room: "corr", ckt: "P1" };
+      E.outlets.push(O);
+    }
+  }
+  return E;
+}
+
+function D_(m) {
+  return m.D;
+}
+
+function circuitStats(m, E) {
+  const stat = {};
+  CKT.forEach(function (c) { stat[c.id] = { pts: 0 }; });
+  E.lights.forEach(function (l) { stat[l.ckt].pts++; });
+  E.outlets.forEach(function (o) { stat[o.ckt].pts++; });
+  E.acs.forEach(function (a) { stat[a.ckt].pts++; });
+  E.specials.forEach(function (sp) { stat[sp.ckt].pts++; });
+  return stat;
+}
+
+function drawElecSymbols(cv, E) {
+  E.lights.forEach(function (l) {
+    cv.circle(l.x, l.y, 0.14, "lt");
+    cv.line(l.x - 0.1, l.y - 0.1, l.x + 0.1, l.y + 0.1, "lt");
+    cv.line(l.x - 0.1, l.y + 0.1, l.x + 0.1, l.y - 0.1, "lt");
+  });
+  E.switches.forEach(function (s) {
+    cv.circle(s.x, s.y, 0.08, "sw");
+    cv.line(s.x, s.y, s.x + 0.14, s.y - 0.14, "sw");
+  });
+  E.outlets.forEach(function (o) {
+    cv.circle(o.x, o.y, 0.1, "ol");
+    cv.line(o.x - 0.1, o.y, o.x + 0.1, o.y, "ol");
+  });
+  E.acs.forEach(function (a) {
+    cv.rect(a.x - 0.3, a.y - 0.12, 0.6, 0.24, "acb");
+    cv.text(a.x, a.y + 0.06, "AC", "sym", 'text-anchor="middle"');
+  });
+  E.specials.forEach(function (sp) {
+    cv.rect(sp.x - 0.17, sp.y - 0.13, 0.34, 0.26, "spb");
+    cv.text(sp.x, sp.y + 0.05, sp.k, "sym", 'text-anchor="middle"');
+  });
+  cv.rect(E.db.x - 0.21, E.db.y - 0.16, 0.42, 0.32, "dbb");
+  cv.text(E.db.x, E.db.y + 0.06, "DB", "sym", 'text-anchor="middle"');
+}
+
+function routeCircuits(cv, m, E) {
+  const order = CKT.map(function (c) { return c.id; });
+  const used = {};
+  const add = function (id, room) { (used[id] = used[id] || {})[room] = true; };
+  Object.keys(E.rooms).forEach(function (rid) {
+    const i = E.rooms[rid];
+    if (i.lights.length) add(i.lc, rid);
+    if (i.outlets.length) add(i.sc, rid);
+    if (i.acp) add(i.ac, rid);
+    i.special.forEach(function (sp) { add(sp.ckt, rid); });
+  });
+  const active = order.filter(function (id) { return used[id] || (id === "L1" && m.hc > 0) || (id === "P1" && m.hc > 0); });
+  const lane = {};
+  active.forEach(function (id, idx) { lane[id] = m.trunkY + (idx - (active.length - 1) / 2) * 0.085; });
+  const color = {};
+  CKT.forEach(function (c) { color[c.id] = c.color; });
+  const dbx = E.db.x + 0.21;
+  active.forEach(function (id, idx) {
+    const ly = lane[id];
+    const rooms = Object.keys(used[id] || {});
+    let maxX = dbx;
+    const st = 'stroke="' + color[id] + '"';
+    rooms.forEach(function (rid, k) {
+      const i = E.rooms[rid];
+      const dx = i.ent.x + (idx - active.length / 2) * 0.03;
+      maxX = Math.max(maxX, dx);
+      const inY = i.ent.side === "S" ? i.r.y + i.r.d - 0.3 : i.r.y + 0.3;
+      cv.poly([[dbx, ly], [dx, ly], [dx, inY]], "ckt", st);
+      let P = [dx, inY];
+      if (id === i.lc && i.lights.length) {
+        let cur = P;
+        i.lights.slice().sort(function (a, b) { return a.x - b.x || a.y - b.y; }).forEach(function (L) {
+          cv.poly([cur, [cur[0], L.y], [L.x, L.y]], "ckt", st);
+          cur = [L.x, L.y];
+        });
+        cv.poly([[i.sw.x, i.sw.y], [i.sw.x, i.lights[0].y], [i.lights[0].x, i.lights[0].y]], "ckt dash", st);
+      }
+      if (id === i.sc && i.outlets.length) {
+        const g = ringOf(i.r, 0.3);
+        const t0 = ringParam(g, P[0], P[1]);
+        const items = i.outlets.map(function (o) { return { o: o, t: (ringParam(g, o.x, o.y) - t0 + ringLen(g)) % ringLen(g) }; }).sort(function (a, b) { return a.t - b.t; });
+        const tEnd = (t0 + items[items.length - 1].t) % ringLen(g);
+        cv.poly(ringWalk(g, t0, tEnd), "ckt", st);
+        items.forEach(function (it) {
+          const q = ringPt(g, (t0 + it.t) % ringLen(g));
+          cv.line(q[0], q[1], it.o.x, it.o.y, "ckt", st);
+        });
+      }
+      if (id === i.ac && i.acp) {
+        cv.poly([P, [P[0], i.acp.y], [i.acp.x, i.acp.y]], "ckt", st);
+      }
+      i.special.forEach(function (sp) {
+        if (sp.ckt === id) cv.poly([P, [P[0], sp.y], [sp.x, sp.y]], "ckt", st);
+      });
+    });
+    cv.text(dbx + 0.08, ly - 0.02, id, "ckl", 'fill="' + color[id] + '"');
+  });
+}
+
+export function sheetElec(m, E) {
+  const cv = new Cv();
+  const W = m.W, D = m.D;
+  baseDraw(cv, m, { small: true });
+  routeCircuits(cv, m, E);
+  drawElecSymbols(cv, E);
+  dimH(cv, 0, W, -1.2, r1(W) + " م");
+  frame(cv, m, m.prog.title + " — مخطط الكهرباء", "إنارة · قوابس · مكيفات · لوحة التوزيع DB · الدوائر موضّحة بالألوان (انظر الجدول)");
+  return svgWrap(m, cv.o.join(""), "svg-elec");
+}
 
     
