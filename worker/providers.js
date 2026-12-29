@@ -17,7 +17,7 @@ const URLS = {
   pollinations: "https://text.pollinations.ai/openai"
 };
 const ORDER = {
-  code: ["gemini", "github", "mistral", "cerebras", "groq", "openrouter", "hf", "cf", "pollinations"],
+  code: ["github", "gemini", "mistral", "cerebras", "groq", "openrouter", "hf", "cf", "pollinations"],
   chat: ["gemini", "groq", "cerebras", "github", "mistral", "openrouter", "hf", "cf", "pollinations"],
   reason: ["gemini", "github", "cerebras", "groq", "mistral", "openrouter", "hf", "cf", "pollinations"],
   vision: ["gemini", "github", "cf", "groq", "mistral", "openrouter", "hf", "cerebras", "pollinations"]
