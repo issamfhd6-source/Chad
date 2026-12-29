@@ -1183,3 +1183,67 @@ export function buildHtml(m, svgs, E, wet, stats) {
     "<script>(function(){var b=document.querySelectorAll('.tabs button');b.forEach(function(x){x.onclick=function(){b.forEach(function(y){y.classList.remove('on')});x.classList.add('on');document.querySelectorAll('.sec').forEach(function(s){s.classList.remove('on')});document.getElementById('s-'+x.dataset.t).classList.add('on');window.scrollTo(0,0)}})})()</script>";
   return '<!doctype html><html dir="rtl" lang="ar"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>' + esc(m.prog.title) + "</title><style>" + PAGE_CSS + CSS + "</style></head><body>" + body + "</body></html>";
 }
+
+// ===================== الواجهة الرئيسية =====================
+const PROG_SYS =
+  "Extract a residential building brief from the user's request. Output ONLY valid JSON, no markdown: " +
+  '{"title":"short Arabic title","plot":{"w":0,"d":0},"area":0,"floors":1,"occupants":0,"counts":{"bedrooms":0,"bathrooms":0,"wc":0,"majlis":0,"dining":0,"office":0,"laundry":0,"storage":0},' +
+  '"rooms":[{"type":"living|majlis|dining|kitchen|master|bedroom|bathroom|wc|laundry|storage|office","area":0}]}. ' +
+  "Dimensions are in meters, areas in square meters. Use 0 for anything the user did not state; never invent values. Understand Arabic numbers and words.";
+
+function parseJson(t) {
+  try {
+    const s = String(t).indexOf("{"), e = String(t).lastIndexOf("}");
+    return JSON.parse(String(t).slice(s, e + 1));
+  } catch (x) {
+    return null;
+  }
+}
+
+export function buildFromProgram(prog) {
+  const m = layout(prog);
+  const E = elecModel(m);
+  const wet = plumbModel(m);
+  const stats = computeStats(m, E, wet);
+  const svgs = { plan: sheetPlan(m), elec: sheetElec(m, E), plumb: sheetPlumb(m, wet) };
+  return { m: m, E: E, wet: wet, stats: stats, svgs: svgs, html: buildHtml(m, svgs, E, wet, stats) };
+}
+
+export async function handleArch(env, body, prompt) {
+  let raw = null;
+  let provider = "local";
+  try {
+    const r = await chatFailover(env, [
+      { role: "system", content: PROG_SYS },
+      { role: "user", content: String(prompt).slice(0, 1500) }
+    ], { role: "reason", maxTokens: 900 });
+    raw = parseJson(r.content);
+    if (raw) provider = r.provider;
+  } catch (e) {
+    raw = null;
+  }
+  const prog = normalizeProgram(raw, prompt);
+  const out = buildFromProgram(prog);
+  const m = out.m, st = out.stats;
+  const lines = [];
+  lines.push("🏗️ **" + prog.title + "** — مخطط أولي جاهز (" + r1(m.W) + " × " + r1(m.D) + " م = " + r1(m.W * m.D) + " م²)");
+  lines.push("");
+  lines.push("**الغرف:** " + m.rooms.map(function (r) { return r.name + " (" + r1(r.areaReal) + " م²)"; }).join("، "));
+  lines.push("");
+  lines.push("- ⚡ كهرباء: " + st.lights + " نقطة إنارة، " + st.sockets + " قابس، " + st.acs + " مكيّف · قاطع رئيسي مقترح " + (st.main ? st.main + " A" : "ثلاثي الطور"));
+  lines.push("- 🚿 مياه عذبة: استهلاك ≈ " + st.lpd + " لتر/يوم · خزان ≈ " + st.tank + " لتر");
+  lines.push("- 🟤 صرف صحي: " + st.stacks + " عمود صرف · حفرة فنية ≥ " + st.septic + " م³ إن لم توجد شبكة");
+  m.warnings.forEach(function (w) { lines.push("- ⚠️ " + w); });
+  lines.push("");
+  lines.push("اضغط التبويبات داخل المخطط للتنقل بين المعماري والكهرباء والمياه والصرف. وللتعديل اكتب مثلاً: «زد غرفة نوم» أو «اجعل الأبعاد 12×10».");
+  lines.push("_تصميم أولي تقديري ولا يغني عن مهندس مرخّص._");
+  return {
+    success: true,
+    task: "agent",
+    agent: "ARCH_ENGINEER",
+    provider: provider,
+    content: lines.join("\n"),
+    plan: { title: prog.title, html: out.html }
+  };
+}
+
