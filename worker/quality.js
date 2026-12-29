@@ -513,10 +513,13 @@ export async function buildQualityPackage(env, text, nameIn, prompt, existing) {
   acts.forEach(function (a) { if (a.main) appPkg = a.pkg; });
   const allKt = kt.map(function (f) { return f.content; }).join("\n");
   const net = /HttpURLConnection|URL\(|okhttp3|retrofit2|import coil\./.test(allKt);
-  const final = kt.concat(res, [
+  const finalMap = {};
+  kt.concat(res, [
     { path: "app/build.gradle.kts", content: buildGradle(appPkg, depsFor(kt)) },
     { path: "app/src/main/AndroidManifest.xml", content: buildManifest(appPkg, acts, name, net) }
-  ], scaffold(name));
+  ], scaffold(name)).forEach(function (f) { finalMap[f.path] = f; });
+  const final = Object.values(finalMap);
+  
 
   const notes = parsed.notes ? parsed.notes + "\n\n" : "";
   const list = final.map(function (f) { return "- " + f.path; }).join("\n");
