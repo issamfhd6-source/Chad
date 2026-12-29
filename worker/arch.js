@@ -1204,6 +1204,7 @@ function circuitsTable(E, stats) {
     '<div class="box" id="plan-box">' + svgs.plan + "</div></div>" +
     '<div class="sec" id="s-elec"><div class="box">' + svgs.elec + '</div><div class="card" style="margin-top:8px"><span class="muted">💡 إنارة ✕ · ⏻ مفتاح · ◯ قابس · AC مكيّف · K طبّاخ · F براد · WH سخان · DB لوحة التوزيع</span></div>' + elecNotes + "</div>" +
     '<div class="sec" id="s-plumb"><div class="box">' + svgs.plumb + '</div><div class="card" style="margin-top:8px"><span class="muted">أزرق: ماء بارد ⌀20–25 · أحمر متقطع: ماء ساخن · بني: صرف ⌀50–110 · S: عمود صرف · MH: غرفة تفتيش</span></div>' + plumbNotes + "</div>" +
+    '<div class="sec" id="s-qty">' + editCard + saveCard + qtyNotes + disclaimer + "</div>" +
     
     
 
