@@ -1292,7 +1292,8 @@ export async function handleArch(env, body, prompt) {
     agent: "ARCH_ENGINEER",
     provider: provider,
     content: lines.join("\n"),
-    plan: { title: prog.title, html: out.html }
+    plan: { title: prog.title, html: wantEd ? buildEditorHtml({ title: prog.title, rooms: toEditorRooms(m.rooms), furn: [] }) : out.html }
+        
   };
 }
 
