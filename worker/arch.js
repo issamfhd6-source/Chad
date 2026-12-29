@@ -10,10 +10,12 @@ export const ARCH_SYSTEM =
   "Never claim code compliance. Be concise and organized.";
 
 const DRAW_RE = /(مخطط|مخططات|مسقط|ارسم|رسم|خريطة|floor\s*plan|house\s*plan|blueprint|layout|تصميم|وزّ?ع|توزيع|تمديد|صمّ?م)/i;
+const EDITOR_RE = /(محرر|باللمس|تحرير\s*مخطط|تعديل\s*يدوي|floor\s*plan\s*creator)/i;
 const SUBJECT_RE = /(بيت|منزل|شقة|فيلا|دار|مبنى|عمارة|غرف|غرفة|house|villa|apartment|flat|bedroom)/i;
 
 export function wantsDrawing(prompt) {
   const p = String(prompt || "");
+  
   return DRAW_RE.test(p) && (SUBJECT_RE.test(p) || /\d+\s*[xX×*]\s*\d+/.test(p) || /(كهرباء|صرف|مياه|سباكة|plumbing|electrical)/i.test(p));
 }
 
