@@ -34,7 +34,7 @@ jobs:
             pollinations: "https://text.pollinations.ai/openai"
           };
           const ORDER = {
-            code: ["gemini", "github", "mistral", "cerebras", "groq", "openrouter", "hf", "cf", "pollinations"],
+            code: ["github", "gemini", "mistral", "cerebras", "groq", "openrouter", "hf", "cf", "pollinations"],
             chat: ["gemini", "groq", "cerebras", "github", "mistral", "openrouter", "hf", "cf", "pollinations"],
             reason: ["gemini", "github", "cerebras", "groq", "mistral", "openrouter", "hf", "cf", "pollinations"],
             vision: ["gemini", "github", "cf", "groq", "mistral", "openrouter", "hf", "cerebras", "pollinations"]
@@ -1225,7 +1225,7 @@ jobs:
           const prov = function (e, role) { const seen = []; candidates(e, { role: role }).forEach(function (x) { if (seen.indexOf(x.provider) < 0) seen.push(x.provider); }); return seen; };
           const codeOrder = prov(envB, "code").join(">");
           const chatOrder = prov(envB, "chat").join(">");
-          if (codeOrder !== "gemini>github>mistral>cerebras>groq>openrouter>hf>cf>pollinations") fail("code order " + codeOrder);
+          if (codeOrder !== "github>gemini>mistral>cerebras>groq>openrouter>hf>cf>pollinations") fail("code order " + codeOrder);
           if (chatOrder.indexOf("gemini>groq") !== 0) fail("chat order " + chatOrder);
           const cfCode = candidates(envB, { role: "code" }).filter(function (x) { return x.provider === "cf"; }).map(function (x) { return x.model; });
           if (cfCode[0].indexOf("coder") < 0) fail("coder model should lead for code role: " + cfCode.join());
