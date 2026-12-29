@@ -1239,7 +1239,26 @@ export function buildFromProgram(prog) {
   return { m: m, E: E, wet: wet, stats: stats, svgs: svgs, html: buildHtml(m, svgs, E, wet, stats) };
 }
 
+function toEditorRooms(rooms) {
+  const colors = { living: "#e0f2fe", majlis: "#fce7f3", dining: "#ffedd5", kitchen: "#fef3c7", master: "#bbf7d0", bedroom: "#dcfce7", bathroom: "#f3e8ff", wc: "#f3e8ff", laundry: "#e2e8f0", storage: "#f1f5f9", office: "#dbeafe" };
+  return (rooms || []).map(function (r, i) {
+    return { id: "r" + (i + 1), name: r.name || "غرفة", x: r1(r.x || 0), y: r1(r.y || 0), w: r1(r.w || 3), d: r1(r.d || 3), color: colors[r.type] || "#e0f2fe" };
+  });
+}
+
 export async function handleArch(env, body, prompt) {
+  const pStr = String(prompt || "");
+  const wantEd = EDITOR_RE.test(pStr);
+  if (wantEd && !SUBJECT_RE.test(pStr) && !/\d+/.test(pStr)) {
+    return {
+      success: true,
+      task: "agent",
+      agent: "ARCH_ENGINEER",
+      provider: "local",
+      content: "🛠️ تم فتح **المحرر التفاعلي للمخططات** (يعمل محلياً بصفر توكنز). اسحب الغرف أو غيّر حجمها من الزاوية الخضراء وأضف أثاثاً واحفظ مخططك.",
+      plan: { title: "المحرر التفاعلي", html: buildEditorHtml(null) }
+    };
+  }
   let raw = null;
   let provider = "local";
   try {
