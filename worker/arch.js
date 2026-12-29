@@ -950,5 +950,277 @@ export function sheetElec(m, E) {
   frame(cv, m, m.prog.title + " — مخطط الكهرباء", "إنارة · قوابس · مكيفات · لوحة التوزيع DB · الدوائر موضّحة بالألوان (انظر الجدول)");
   return svgWrap(m, cv.o.join(""), "svg-elec");
 }
+// ===================== المياه والصرف =====================
+export function plumbModel(m) {
+  const wet = [];
+  m.rooms.forEach(function (r) {
+    const o = wetItems(m, r);
+    if (o) wet.push(o);
+  });
+  return wet;
+}
+
+export function sheetPlumb(m, wet) {
+  const cv = new Cv();
+  const W = m.W, D = m.D;
+  baseDraw(cv, m, { small: true, fixtures: true });
+  const yCold = m.trunkY - 0.12;
+  const kit = wet.filter(function (o) { return o.room.type === "kitchen"; })[0] || wet[0];
+  const kx = kit ? kit.pass : W / 2;
+  const meter = { x: kx, y: D + 1.75 };
+  const xs = wet.map(function (o) { return o.pass; });
+  const xMin = Math.min.apply(null, xs.concat([kx])), xMax = Math.max.apply(null, xs.concat([kx]));
+  cv.poly([[meter.x, meter.y], [kx, yCold]], "cold");
+  cv.poly([[xMin, yCold], [xMax, yCold]], "cold");
+  cv.rect(meter.x - 0.25, meter.y - 0.2, 0.5, 0.4, "mtr");
+  cv.text(meter.x, meter.y + 0.06, "عداد", "sym", 'text-anchor="middle"');
+  cv.text(meter.x + 0.45, meter.y + 0.08, "من شبكة المياه · أنبوب ⌀25 مم", "ckl", 'text-anchor="end" fill="#1d4ed8"');
+  const stacksN = [], stacksS = [];
+  wet.forEach(function (o) {
+    const r = o.room, Y = o.Y;
+    const dir = o.side === "N" ? 1 : -1;
+    const manY = Y(o.manT);
+    const px = o.pass;
+    cv.poly([[px, yCold], [px, manY]], "cold");
+    const cx = o.cold.map(function (c) { return c.x; }).concat([px]);
+    if (r.type === "kitchen") {
+      cv.poly([[px, manY], [Math.max.apply(null, cx), manY]], "cold");
+    } else {
+      cv.poly([[Math.min.apply(null, cx), manY], [Math.max.apply(null, cx), manY]], "cold");
+    }
+    o.cold.forEach(function (c) { cv.poly([[c.x, manY], [c.x, Y(c.t)]], "cold"); cv.circle(c.x, Y(c.t), 0.05, "pt cp"); });
+    if (o.wh) {
+      const whY = Y(o.wh.t);
+      cv.rect(o.wh.x - 0.14, whY - 0.14, 0.28, 0.28, "whb");
+      cv.text(o.wh.x, whY + 0.05, "WH", "sym", 'text-anchor="middle"');
+      const hy = Y(1.32);
+      const bx = o.hot[0].x, sx = o.hot[1].x;
+      cv.poly([[o.wh.x, whY - dir * 0.14], [o.wh.x, hy], [bx, hy], [bx, Y(o.hot[0].t)]], "hot");
+      cv.poly([[sx, hy], [sx, Y(o.hot[1].t)]], "hot");
+      o.hot.forEach(function (h) { cv.circle(h.x, Y(h.t), 0.05, "pt hp"); });
+    }
+    const hy2 = Y(o.stack.t);
+    const xsd = o.drain.map(function (d) { return d.x; }).concat([o.stack.x]);
+    cv.poly([[Math.min.apply(null, xsd), hy2], [Math.max.apply(null, xsd), hy2]], "drn");
+    o.drain.forEach(function (d) {
+      if (Math.abs(Y(d.t) - hy2) > 0.01) cv.poly([[d.x, Y(d.t)], [d.x, hy2]], d.big ? "drn big" : "drn");
+      cv.circle(d.x, Y(d.t), 0.05, "pt dp");
+    });
+    const ext = o.side === "N" ? -0.8 : D + 0.8;
+    cv.poly([[o.stack.x, hy2], [o.stack.x, ext]], "drn big");
+    cv.circle(o.stack.x, hy2, 0.11, "stk");
+    cv.text(o.stack.x, hy2 + 0.04, "S", "sym", 'text-anchor="middle"');
+    (o.side === "N" ? stacksN : stacksS).push(o.stack.x);
+  });
+  const xe = W + 1.8, yo = D / 2;
+  const collect = function (xsList, y) {
+    if (!xsList.length) return;
+    const x0 = Math.min.apply(null, xsList);
+    cv.poly([[x0, y], [xe, y]], "drn big");
+    for (let x = x0 + 1.2; x < xe - 0.6; x += 2.4) cv.arrow(x, y, "E", "drnarr");
+    cv.circle(xe, y, 0.26, "mh");
+    cv.text(xe, y + 0.06, "MH", "sym", 'text-anchor="middle"');
+    cv.poly([[xe, y], [xe, yo]], "drn big");
+    cv.arrow(xe, (y + yo) / 2, y < yo ? "S" : "N", "drnarr");
+  };
+  collect(stacksN, -0.8);
+  collect(stacksS, D + 0.8);
+  cv.circle(xe, yo, 0.3, "mh");
+  cv.text(xe, yo + 0.06, "MH", "sym", 'text-anchor="middle"');
+  cv.poly([[xe + 0.3, yo], [W + 3.2, yo]], "drn big");
+  cv.arrow(W + 3.0, yo, "E", "drnarr");
+  ["إلى المجاري", "العامة أو", "الحفرة الفنية"].forEach(function (t, i) {
+    cv.text(W + 2.85, yo + 0.5 + i * 0.28, t, "ckl", 'text-anchor="middle" fill="#92400e" style="font-size:11px"');
+  });
+  if (stacksN.length) cv.text(Math.min.apply(null, stacksN), -1.05, "ماسورة الصرف الرئيسية ⌀110 مم · ميل 1–2%", "ckl", 'fill="#92400e"');
+  if (stacksS.length) cv.text(Math.min.apply(null, stacksS), D + 1.15, "صرف المطبخ ⌀75 مم · ميل 1–2%", "ckl", 'fill="#92400e"');
+  frame(cv, m, m.prog.title + " — المياه العذبة والصرف الصحي", "أزرق: مياه باردة · أحمر متقطع: مياه ساخنة · بني: صرف صحي · S: عمود صرف · MH: غرفة تفتيش");
+  return svgWrap(m, cv.o.join(""), "svg-plumb");
+}
+
+// ===================== الإحصاءات والصفحة =====================
+export function computeStats(m, E, wet) {
+  const st = circuitStats(m, E);
+  const lights = E.lights.length;
+  const sockets = E.outlets.length;
+  const acs = E.acs.length;
+  const wh = E.specials.filter(function (x) { return x.k === "WH"; }).length;
+  const cooker = E.specials.filter(function (x) { return x.k === "K"; }).length;
+  const wm = E.specials.filter(function (x) { return x.k === "WM"; }).length;
+  const fr = E.specials.filter(function (x) { return x.k === "F"; }).length;
+  const connected = lights * 0.02 + sockets * 0.2 + acs * 1.8 + wh * 1.5 + cooker * 3.5 + wm * 1.0 + fr * 0.3;
+  const demand = Math.max(3, connected * 0.55);
+  const amps = demand * 1000 / (230 * 0.9) * 1.25;
+  const sizes = [32, 40, 50, 63, 80, 100];
+  let main = null;
+  for (let i = 0; i < sizes.length; i++) { if (sizes[i] >= amps) { main = sizes[i]; break; } }
+  const occ = m.prog.occupants;
+  const lpd = occ * 150;
+  const tank = Math.max(1000, Math.ceil(lpd * 1.5 / 500) * 500);
+  const wcCount = wet.reduce(function (s, o) { return s + o.items.filter(function (i) { return i.k === "wc"; }).length; }, 0);
+  const septic = Math.max(2, Math.round(occ * 0.3 * 10) / 10);
+  return { st: st, lights: lights, sockets: sockets, acs: acs, wh: wh, connected: connected, demand: demand, main: main, occ: occ, lpd: lpd, tank: tank, stacks: wet.length, wcCount: wcCount, septic: septic };
+}
+
+const CSS = "text{font-family:'Noto Sans Arabic','Segoe UI',Tahoma,Arial,sans-serif}" +
+  ".floor{fill:#f8fafc}.wetf{fill:#eef6ff}.corr{fill:#f1f5f9}.wall-in{fill:none;stroke:#334155;stroke-width:6}.wall-ex{fill:none;stroke:#111827;stroke-width:12}" +
+  ".gap{fill:#fff}.thin{stroke:#334155;stroke-width:2}.leaf{stroke:#334155;stroke-width:2.5}.arc{fill:none;stroke:#64748b;stroke-width:1.5;stroke-dasharray:4 3}.win{stroke:#2563eb;stroke-width:1.5}" +
+  ".furn{fill:none;stroke:#94a3b8;stroke-width:1.5}.fix{fill:#fff;stroke:#475569;stroke-width:1.5}" +
+  ".rn{font-size:19px;font-weight:700;fill:#0f172a}.ra{font-size:15px;fill:#334155}.rd{font-size:13px;fill:#64748b}.rn.small{font-weight:700;fill:#334155;paint-order:stroke;stroke:#fff;stroke-width:4px;stroke-linejoin:round}.ra.small{font-size:12px}.ltr{direction:ltr;unicode-bidi:embed}" +
+  ".dim{stroke:#475569;stroke-width:1.2}.dimt{font-size:14px;fill:#334155}.sheet{fill:none;stroke:#0f172a;stroke-width:2}.tb{fill:#f1f5f9;stroke:#0f172a;stroke-width:1.5}.tt{font-size:22px;font-weight:700;fill:#0f172a}.ts{font-size:14px;fill:#475569}.north{fill:#0f172a}" +
+  ".lt{fill:#fff7ed;stroke:#b45309;stroke-width:1.6}.sw{fill:#fff;stroke:#0f172a;stroke-width:1.6}.ol{fill:#fff;stroke:#b91c1c;stroke-width:1.6}.acb{fill:#ccfbf1;stroke:#0f766e;stroke-width:1.4}.spb{fill:#ede9fe;stroke:#6d28d9;stroke-width:1.4}.dbb{fill:#fee2e2;stroke:#991b1b;stroke-width:1.8}" +
+  ".sym{font-size:11px;font-weight:700;fill:#0f172a}.ckt{fill:none;stroke-width:2.2;stroke-linejoin:round;stroke-linecap:round;opacity:.95}.ckt.dash{stroke-dasharray:5 4;stroke-width:1.4}.ckl{font-size:12px;font-weight:700}" +
+  ".cold{fill:none;stroke:#2563eb;stroke-width:3;stroke-linecap:round;stroke-linejoin:round}.hot{fill:none;stroke:#dc2626;stroke-width:2.6;stroke-dasharray:7 4;stroke-linecap:round}" +
+  ".drn{fill:none;stroke:#92400e;stroke-width:3;stroke-linecap:round;stroke-linejoin:round}.drn.big{stroke-width:5.5}.drnarr{fill:#92400e}.mh{fill:#fff;stroke:#92400e;stroke-width:2.5}.stk{fill:#fef3c7;stroke:#92400e;stroke-width:2}" +
+  ".mtr{fill:#dbeafe;stroke:#1d4ed8;stroke-width:2}.whb{fill:#fee2e2;stroke:#b91c1c;stroke-width:1.6}.pt{stroke-width:0}.cp{fill:#2563eb}.hp{fill:#dc2626}.dp{fill:#92400e}";
+
+const PAGE_CSS = "*{box-sizing:border-box}body{margin:0;background:#eef2f6;font-family:'Noto Sans Arabic','Segoe UI',Tahoma,Arial,sans-serif;color:#0f172a}" +
+  ".tabs{position:sticky;top:0;z-index:5;display:flex;gap:6px;padding:8px;background:#075e54;overflow-x:auto}" +
+  ".tabs button{flex:0 0 auto;border:0;border-radius:18px;padding:8px 14px;font:600 14px inherit;font-family:inherit;background:#0b7a6c;color:#d7f3ee}" +
+  ".tabs button.on{background:#fff;color:#075e54}" +
+  ".sec{display:none;padding:8px}.sec.on{display:block}.card{background:#fff;border-radius:12px;padding:10px;margin-bottom:10px;box-shadow:0 1px 3px rgba(0,0,0,.08)}" +
+  ".box{overflow:auto;-webkit-overflow-scrolling:touch;background:#fff;border-radius:10px}.box svg{display:block;width:100%;min-width:760px;height:auto}" +
+  "h3{margin:4px 0 8px;font-size:16px}table{width:100%;border-collapse:collapse;font-size:13px}th,td{border-bottom:1px solid #e5e7eb;padding:6px 4px;text-align:right}th{background:#f1f5f9}" +
+  ".sw2{display:inline-block;width:12px;height:12px;border-radius:3px;margin-left:6px;vertical-align:middle}.warn{background:#fff7ed;border:1px solid #fed7aa;border-radius:10px;padding:8px;font-size:13px;margin-bottom:8px}" +
+  "ul{margin:4px 0;padding-right:18px;font-size:13px;line-height:1.7}.muted{color:#64748b;font-size:12px}" +
+  "@media print{.tabs{display:none}body{background:#fff}.sec{display:block!important;page-break-after:always;padding:0}.card{box-shadow:none}.box svg{min-width:0}@page{size:A4 landscape;margin:8mm}}";
+
+function roomsTable(m) {
+  let h = "<table><tr><th>الغرفة</th><th>الأبعاد (م)</th><th>المساحة (م²)</th></tr>";
+  m.rooms.forEach(function (r) {
+    h += "<tr><td>" + esc(r.name) + "</td><td class=ltr>" + r1(r.w) + " × " + r1(r.d) + "</td><td>" + r1(r.areaReal) + "</td></tr>";
+  });
+  if (m.hc > 0) h += "<tr><td>ممر</td><td class=ltr>" + r1(m.W) + " × " + r1(m.hc) + "</td><td>" + r1(m.W * m.hc) + "</td></tr>";
+  h += "<tr><th>الإجمالي</th><th class=ltr>" + r1(m.W) + " × " + r1(m.D) + "</th><th>" + r1(m.W * m.D) + "</th></tr></table>";
+  return h;
+}
+
+function circuitsTable(E, stats) {
+  let h = "<table><tr><th>الدائرة</th><th>الوصف</th><th>النقاط</th><th>القاطع</th><th>الكبل</th></tr>";
+  CKT.forEach(function (c) {
+    const n = stats.st[c.id].pts;
+    if (!n && c.id !== "L1") return;
+    h += '<tr><td><span class="sw2" style="background:' + c.color + '"></span>' + c.id + "</td><td>" + esc(c.name) + "</td><td>" + n + "</td><td class=ltr>" + esc(c.br) + "</td><td>" + esc(c.cab) + "</td></tr>";
+  });
+  return h + "</table>";
+}
+
+export function buildHtml(m, svgs, E, wet, stats) {
+  const w = m.warnings.map(function (x) { return '<div class="warn">⚠️ ' + esc(x) + "</div>"; }).join("");
+  const main = stats.main ? stats.main + " أمبير (أحادي الطور)" : "ثلاثي الطور (الحمل كبير)";
+  const elecNotes =
+    "<div class=card><h3>الدوائر الكهربائية</h3><div style='overflow:auto'>" + circuitsTable(E, stats) + "</div>" +
+    "<ul><li>الحمل المركّب التقريبي: <b>" + r1(stats.connected) + " كيلوواط</b> · الحمل الأقصى المتوقع (بعد معامل تزامن 0.55): <b>" + r1(stats.demand) + " كيلوواط</b></li>" +
+    "<li>القاطع الرئيسي المقترح: <b>" + main + "</b> مع قاطع تسرّب أرضي RCD 30mA للحمامات والمطبخ</li>" +
+    "<li>كابل التغذية الرئيسي: 10–16 مم² نحاس حسب الطول، وتأريض للمبنى كاملاً</li>" +
+    "<li>فصل دوائر الإنارة عن القوابس، ودائرة مستقلة لكل مكيّف ولكل سخان</li>" +
+    "<li>أماكن القوابس تقريبية، وتُعدَّل بحسب توزيع الأثاث الفعلي</li></ul></div>";
+  const plumbNotes =
+    "<div class=card><h3>المياه العذبة (الحلوة)</h3><ul>" +
+    "<li>عدد السكان المفترض: " + stats.occ + " · الاستهلاك التقديري ≈ <b>" + stats.lpd + " لتر/يوم</b> (150 لتر للفرد)</li>" +
+    "<li>خزان علوي مقترح بسعة ≈ <b>" + stats.tank + " لتر</b> (يكفي نحو يوم ونصف)</li>" +
+    "<li>أنابيب PPR: رئيسي ⌀25 مم، فروع الحمامات والمطبخ ⌀20 مم، ويُفضَّل صمام عزل لكل غرفة مبللة</li>" +
+    "<li>الماء الساخن: سخان كهربائي (WH) في كل حمام، وتمديد ساخن معزول</li></ul></div>" +
+    "<div class=card><h3>الصرف الصحي (المياه المستعملة)</h3><ul>" +
+    "<li>عدد أعمدة الصرف: " + stats.stacks + " · مراحيض (WC): " + stats.wcCount + "</li>" +
+    "<li>مواسير uPVC: المرحاض ⌀110 مم، المغاسل والدوش والمطبخ ⌀50–75 مم، والخط الرئيسي ⌀110 مم</li>" +
+    "<li>الميل 1–2% باتجاه الخروج، وغرفة تفتيش عند كل تغيّر اتجاه وكل 10–15 م تقريباً</li>" +
+    "<li>إن لم تتوفر شبكة عامة: حفرة فنية (سبتيك) بحجم لا يقل عن <b>" + stats.septic + " م³</b> مع بئر امتصاص</li>" +
+    "<li>تهوية أعمدة الصرف فوق السطح، وسيفون (مصيدة مائية) لكل جهاز</li></ul></div>";
+  const disclaimer = "<div class=warn>هذا تصميم أولي تقديري لأغراض التصور والتخطيط. لا يغني عن مخططات مهندس مرخّص، ويجب مطابقته لكود البناء المحلي واشتراطات البلدية قبل التنفيذ.</div>";
+  const notes = "<div class=card><h3>جدول الغرف</h3>" + roomsTable(m) + "</div>" + elecNotes + plumbNotes + disclaimer;
+  const tabs = [["plan", "🏠 المخطط"], ["elec", "⚡ الكهرباء"], ["plumb", "🚿 المياه والصرف"], ["notes", "📝 الملاحظات"]];
+  const body =
+    '<div class="tabs">' + tabs.map(function (t, i) { return '<button data-t="' + t[0] + '"' + (i === 0 ? ' class="on"' : "") + ">" + t[1] + "</button>"; }).join("") + "</div>" +
+    '<div class="sec on" id="s-plan">' + w + '<div class="box">' + svgs.plan + "</div></div>" +
+    '<div class="sec" id="s-elec"><div class="box">' + svgs.elec + '</div><div class="card" style="margin-top:8px"><span class="muted">💡 إنارة ✕ · ⏻ مفتاح · ◯ قابس · AC مكيّف · K طبّاخ · F براد · WH سخان · DB لوحة التوزيع</span></div>' + elecNotes + "</div>" +
+    '<div class="sec" id="s-plumb"><div class="box">' + svgs.plumb + '</div><div class="card" style="margin-top:8px"><span class="muted">أزرق: ماء بارد ⌀20–25 · أحمر متقطع: ماء ساخن · بني: صرف ⌀50–110 · S: عمود صرف · MH: غرفة تفتيش</span></div>' + plumbNotes + "</div>" +
+    '<div class="sec" id="s-notes">' + notes + "</div>" +
+    "<script>(function(){var b=document.querySelectorAll('.tabs button');b.forEach(function(x){x.onclick=function(){b.forEach(function(y){y.classList.remove('on')});x.classList.add('on');document.querySelectorAll('.sec').forEach(function(s){s.classList.remove('on')});document.getElementById('s-'+x.dataset.t).classList.add('on');window.scrollTo(0,0)}})})()</script>";
+  return '<!doctype html><html dir="rtl" lang="ar"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>' + esc(m.prog.title) + "</title><style>" + PAGE_CSS + CSS + "</style></head><body>" + body + "</body></html>";
+}
+
+// ===================== الواجهة الرئيسية =====================
+const PROG_SYS =
+  "Extract a residential building brief from the user's request. Output ONLY valid JSON, no markdown: " +
+  '{"title":"short Arabic title","plot":{"w":0,"d":0},"area":0,"floors":1,"occupants":0,"counts":{"bedrooms":0,"bathrooms":0,"wc":0,"majlis":0,"dining":0,"office":0,"laundry":0,"storage":0},' +
+  '"rooms":[{"type":"living|majlis|dining|kitchen|master|bedroom|bathroom|wc|laundry|storage|office","area":0}]}. ' +
+  "Dimensions are in meters, areas in square meters. Use 0 for anything the user did not state; never invent values. Understand Arabic numbers and words.";
+
+function parseJson(t) {
+  try {
+    const s = String(t).indexOf("{"), e = String(t).lastIndexOf("}");
+    return JSON.parse(String(t).slice(s, e + 1));
+  } catch (x) {
+    return null;
+  }
+}
+
+export function buildFromProgram(prog) {
+  const m = layout(prog);
+  const E = elecModel(m);
+  const wet = plumbModel(m);
+  const stats = computeStats(m, E, wet);
+  const svgs = { plan: sheetPlan(m), elec: sheetElec(m, E), plumb: sheetPlumb(m, wet) };
+  return { m: m, E: E, wet: wet, stats: stats, svgs: svgs, html: buildHtml(m, svgs, E, wet, stats) };
+}
+
+function toEditorRooms(rooms) {
+  const colors = { living: "#e0f2fe", majlis: "#fce7f3", dining: "#ffedd5", kitchen: "#fef3c7", master: "#bbf7d0", bedroom: "#dcfce7", bathroom: "#f3e8ff", wc: "#f3e8ff", laundry: "#e2e8f0", storage: "#f1f5f9", office: "#dbeafe" };
+  return (rooms || []).map(function (r, i) {
+    return { id: "r" + (i + 1), name: r.name || "غرفة", x: r1(r.x || 0), y: r1(r.y || 0), w: r1(r.w || 3), d: r1(r.d || 3), color: colors[r.type] || "#e0f2fe" };
+  });
+}
+
+export async function handleArch(env, body, prompt) {
+  const pStr = String(prompt || "");
+  const wantEd = EDITOR_RE.test(pStr);
+  if (wantEd && !SUBJECT_RE.test(pStr) && !/\d+/.test(pStr)) {
+    return {
+      success: true,
+      task: "agent",
+      agent: "ARCH_ENGINEER",
+      provider: "local",
+      content: "🛠️ تم فتح **المحرر التفاعلي للمخططات** (يعمل محلياً بصفر توكنز). اسحب الغرف أو غيّر حجمها من الزاوية الخضراء وأضف أثاثاً واحفظ مخططك.",
+      plan: { title: "المحرر التفاعلي", html: buildEditorHtml(null) }
+    };
+  }
+  let raw = null;
+  let provider = "local";
+  try {
+    const r = await chatFailover(env, [
+      { role: "system", content: PROG_SYS },
+      { role: "user", content: String(prompt).slice(0, 1500) }
+    ], { role: "reason", maxTokens: 900 });
+    raw = parseJson(r.content);
+    if (raw) provider = r.provider;
+  } catch (e) {
+    raw = null;
+  }
+  const prog = normalizeProgram(raw, prompt);
+  const out = buildFromProgram(prog);
+  const m = out.m, st = out.stats;
+  const lines = [];
+  lines.push("🏗️ **" + prog.title + "** — مخطط أولي جاهز (" + r1(m.W) + " × " + r1(m.D) + " م = " + r1(m.W * m.D) + " م²)");
+  lines.push("");
+  lines.push("**الغرف:** " + m.rooms.map(function (r) { return r.name + " (" + r1(r.areaReal) + " م²)"; }).join("، "));
+  lines.push("");
+  lines.push("- ⚡ كهرباء: " + st.lights + " نقطة إنارة، " + st.sockets + " قابس، " + st.acs + " مكيّف · قاطع رئيسي مقترح " + (st.main ? st.main + " A" : "ثلاثي الطور"));
+  lines.push("- 🚿 مياه عذبة: استهلاك ≈ " + st.lpd + " لتر/يوم · خزان ≈ " + st.tank + " لتر");
+  lines.push("- 🟤 صرف صحي: " + st.stacks + " عمود صرف · حفرة فنية ≥ " + st.septic + " م³ إن لم توجد شبكة");
+  m.warnings.forEach(function (w) { lines.push("- ⚠️ " + w); });
+  lines.push("");
+  lines.push("اضغط التبويبات داخل المخطط للتنقل بين المعماري والكهرباء والمياه والصرف. وللتعديل اكتب مثلاً: «زد غرفة نوم» أو «اجعل الأبعاد 12×10».");
+  lines.push("_تصميم أولي تقديري ولا يغني عن مهندس مرخّص._");
+  return {
+    success: true,
+    task: "agent",
+    agent: "ARCH_ENGINEER",
+    provider: provider,
+    content: lines.join("\n"),
+    plan: { title: prog.title, html: wantEd ? buildEditorHtml({ title: prog.title, rooms: toEditorRooms(m.rooms), furn: [] }) : out.html }
+  };
+}
+
 
     
