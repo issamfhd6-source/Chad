@@ -369,3 +369,191 @@ export function layout(prog) {
   if (tiny.length) model.warnings.push("بعض الغرف أصغر من الحد الموصى به: " + tiny.map(function (r) { return r.name; }).join("، "));
   return model;
 }
+// ===================== الرسم =====================
+const S = 50;
+const MG = { l: 3.0, r: 3.8, t: 3.0, b: 4.4 };
+
+function fx(n) {
+  return Math.round(n * S * 10) / 10;
+}
+
+function esc(s) {
+  return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+function Cv() {
+  this.o = [];
+}
+Cv.prototype.add = function (s) { this.o.push(s); };
+Cv.prototype.line = function (x1, y1, x2, y2, cls, extra) {
+  this.add('<line x1="' + fx(x1) + '" y1="' + fx(y1) + '" x2="' + fx(x2) + '" y2="' + fx(y2) + '" class="' + cls + '"' + (extra ? " " + extra : "") + "/>");
+};
+Cv.prototype.rect = function (x, y, w, h, cls, extra) {
+  this.add('<rect x="' + fx(x) + '" y="' + fx(y) + '" width="' + fx(w) + '" height="' + fx(h) + '" class="' + cls + '"' + (extra ? " " + extra : "") + "/>");
+};
+Cv.prototype.circle = function (cx, cy, r, cls, extra) {
+  this.add('<circle cx="' + fx(cx) + '" cy="' + fx(cy) + '" r="' + fx(r) + '" class="' + cls + '"' + (extra ? " " + extra : "") + "/>");
+};
+Cv.prototype.poly = function (pts, cls, extra) {
+  if (pts.length < 2) return;
+  this.add('<polyline points="' + pts.map(function (p) { return fx(p[0]) + "," + fx(p[1]); }).join(" ") + '" class="' + cls + '"' + (extra ? " " + extra : "") + "/>");
+};
+Cv.prototype.path = function (d, cls, extra) {
+  this.add('<path d="' + d + '" class="' + cls + '"' + (extra ? " " + extra : "") + "/>");
+};
+Cv.prototype.text = function (x, y, str, cls, extra) {
+  this.add('<text x="' + fx(x) + '" y="' + fx(y) + '" class="' + cls + '"' + (extra ? " " + extra : "") + ">" + esc(str) + "</text>");
+};
+Cv.prototype.arrow = function (x, y, dir, cls) {
+  const a = 0.16;
+  let pts;
+  if (dir === "E") pts = [[x - a, y - a * 0.6], [x + a, y], [x - a, y + a * 0.6]];
+  else if (dir === "W") pts = [[x + a, y - a * 0.6], [x - a, y], [x + a, y + a * 0.6]];
+  else if (dir === "S") pts = [[x - a * 0.6, y - a], [x, y + a], [x + a * 0.6, y - a]];
+  else pts = [[x - a * 0.6, y + a], [x, y - a], [x + a * 0.6, y + a]];
+  this.add('<polygon points="' + pts.map(function (p) { return fx(p[0]) + "," + fx(p[1]); }).join(" ") + '" class="' + cls + '"/>');
+};
+
+function svgWrap(m, body, id) {
+  const vx = -MG.l * S, vy = -MG.t * S;
+  const vw = (m.W + MG.l + MG.r) * S, vh = (m.D + MG.t + MG.b) * S;
+  return '<svg id="' + id + '" xmlns="http://www.w3.org/2000/svg" viewBox="' + vx + " " + vy + " " + vw + " " + vh + '" preserveAspectRatio="xMidYMid meet">' +
+    '<rect x="' + vx + '" y="' + vy + '" width="' + vw + '" height="' + vh + '" fill="#ffffff"/>' + body + "</svg>";
+}
+
+function dimH(cv, x1, x2, y, label) {
+  cv.line(x1, y, x2, y, "dim");
+  cv.line(x1, y - 0.12, x1, y + 0.12, "dim");
+  cv.line(x2, y - 0.12, x2, y + 0.12, "dim");
+  cv.text((x1 + x2) / 2, y - 0.1, label, "dimt ltr", 'text-anchor="middle"');
+}
+
+function dimV(cv, y1, y2, x, label) {
+  cv.line(x, y1, x, y2, "dim");
+  cv.line(x - 0.12, y1, x + 0.12, y1, "dim");
+  cv.line(x - 0.12, y2, x + 0.12, y2, "dim");
+  cv.text(x - 0.1, (y1 + y2) / 2, label, "dimt", 'text-anchor="middle" transform="rotate(-90 ' + fx(x - 0.1) + " " + fx((y1 + y2) / 2) + ')"');
+}
+
+function doorSym(cv, d) {
+  if (!d) return;
+  cv.rect(d.x, d.y - 0.12, d.w, 0.24, "gap");
+  if (d.opening) {
+    cv.line(d.x, d.y - 0.14, d.x, d.y + 0.14, "thin");
+    cv.line(d.x + d.w, d.y - 0.14, d.x + d.w, d.y + 0.14, "thin");
+    return;
+  }
+  const inward = d.wall === "S" ? -1 : 1;
+  const ey = d.y + inward * d.w;
+  cv.line(d.x, d.y, d.x, ey, "leaf");
+  const sweep = inward === -1 ? 0 : 1;
+  cv.path("M " + fx(d.x + d.w) + " " + fx(d.y) + " A " + fx(d.w) + " " + fx(d.w) + " 0 0 " + sweep + " " + fx(d.x) + " " + fx(ey), "arc");
+}
+
+function windowSym(cv, m, w) {
+  if (w.wall === "N" || w.wall === "S") {
+    const y = w.wall === "N" ? 0 : m.D;
+    cv.rect(w.x1, y - 0.13, w.x2 - w.x1, 0.26, "gap");
+    [-0.09, 0, 0.09].forEach(function (o) { cv.line(w.x1, y + o, w.x2, y + o, "win"); });
+  } else {
+    const x = w.wall === "W" ? 0 : m.W;
+    cv.rect(x - 0.13, w.y1, 0.26, w.y2 - w.y1, "gap");
+    [-0.09, 0, 0.09].forEach(function (o) { cv.line(x + o, w.y1, x + o, w.y2, "win"); });
+  }
+}
+
+function isWet(r) {
+  return r.type === "bathroom" || r.type === "wc" || r.type === "laundry" || r.type === "kitchen";
+}
+
+function sideOf(r) {
+  return r.band === "priv" ? "N" : "S";
+}
+
+function Yt(r, t) {
+  return sideOf(r) === "N" ? r.y + t : r.y + r.d - t;
+}
+
+function wetItems(m, r) {
+  const side = sideOf(r);
+  const o = { room: r, side: side, items: [], cold: [], hot: [], drain: [], stack: null, manifold: null, hotLine: null, wh: null, pass: null };
+  const Y = function (t) { return Yt(r, t); };
+  const dr = r.door;
+  o.pass = dr ? snap(dr.x + dr.w + 0.2) : r.x + r.w * 0.4;
+  o.manT = 1.15;
+  if (r.type === "bathroom") {
+    const wcx = r.x + 0.5, shx = r.x + r.w - 0.5;
+    const bx = (r.x + 0.7 + (r.x + r.w - 0.95)) / 2;
+    o.items.push({ k: "wc", x: wcx, t0: 0.05, t1: 0.7, w: 0.4 });
+    o.items.push({ k: "basin", x: bx, t0: 0.05, t1: 0.45, w: 0.5 });
+    o.items.push({ k: "shower", x: shx, t0: 0.05, t1: 0.95, w: 0.9 });
+    o.cold = [{ x: wcx, t: 0.7 }, { x: bx - 0.1, t: 0.45 }, { x: shx - 0.12, t: 0.95 }];
+    o.hot = [{ x: bx + 0.1, t: 0.45 }, { x: shx + 0.12, t: 0.95 }];
+    o.drain = [{ x: wcx, t: 0.5, big: true }, { x: bx, t: 0.25 }, { x: shx, t: 0.5 }];
+    o.stack = { x: r.x + 0.2, t: 0.25 };
+    o.wh = { x: r.x + r.w - 0.35, t: 1.7 };
+  } else if (r.type === "wc") {
+    const wcx = r.x + 0.45, bx = r.x + 1.05;
+    o.items.push({ k: "wc", x: wcx, t0: 0.05, t1: 0.7, w: 0.4 });
+    o.items.push({ k: "basin", x: bx, t0: 0.05, t1: 0.4, w: 0.35 });
+    o.cold = [{ x: wcx, t: 0.7 }, { x: bx, t: 0.4 }];
+    o.drain = [{ x: wcx, t: 0.5, big: true }, { x: bx, t: 0.25 }];
+    o.stack = { x: r.x + r.w - 0.18, t: 0.25 };
+  } else if (r.type === "laundry") {
+    const wx = r.x + r.w - 0.7, sx = r.x + 0.55;
+    o.items.push({ k: "washer", x: wx, t0: 0.05, t1: 0.65, w: 0.6 });
+    o.items.push({ k: "sink", x: sx, t0: 0.05, t1: 0.45, w: 0.5 });
+    o.cold = [{ x: wx, t: 0.65 }, { x: sx, t: 0.45 }];
+    o.drain = [{ x: wx, t: 0.35 }, { x: sx, t: 0.25 }];
+    o.stack = { x: r.x + 0.2, t: 0.25 };
+  } else if (r.type === "kitchen") {
+    const sx = r.x + r.w * 0.68;
+    o.items.push({ k: "ksink", x: sx, t0: 0.05, t1: 0.55, w: 0.9 });
+    o.cold = [{ x: sx, t: 0.55 }];
+    o.drain = [{ x: sx, t: 0.3 }];
+    o.stack = { x: sx, t: 0.3 };
+    o.manT = 0.9;
+  } else {
+    return null;
+  }
+  o.Y = Y;
+  return o;
+}
+
+function furniture(cv, m, r) {
+  const W = m.W;
+  const cls = "furn";
+  if (r.type === "master" || r.type === "bedroom") {
+    if (r.w >= 3.1) {
+      const bw = r.type === "master" ? 1.8 : 1.5, bl = 2.0;
+      const bx = r.xe - bl - 0.12, by = r.y + r.d / 2 - bw / 2;
+      cv.rect(bx, by, bl, bw, cls);
+      cv.rect(bx + bl - 0.4, by + 0.1, 0.3, bw / 2 - 0.15, cls);
+      cv.rect(bx + bl - 0.4, by + bw / 2 + 0.05, 0.3, bw / 2 - 0.15, cls);
+      cv.rect(bx + bl - 0.5, by - 0.42, 0.42, 0.38, cls);
+      cv.rect(bx + bl - 0.5, by + bw + 0.04, 0.42, 0.38, cls);
+      r.labelX = r.x + (r.w - bl - 0.15) / 2;
+    }
+  } else if (r.type === "living" || r.type === "majlis") {
+    if (r.w >= 4.2 && r.d >= 3.2) {
+      const sx = r.xe - 1.0;
+      const sh = Math.min(2.6, r.d - 1.6);
+      cv.rect(sx, r.y + (r.d - sh) / 2, 0.85, sh, cls);
+      cv.rect(sx + 0.05, r.y + (r.d - sh) / 2 + 0.05, 0.25, sh - 0.1, cls);
+      cv.rect(sx - 1.0, r.y + r.d / 2 - 0.4, 0.6, 0.8, cls);
+      r.labelX = r.x + (r.w - 1.3) / 2;
+    }
+  } else if (r.type === "dining") {
+    if (r.w >= 2.8) {
+      const tx = r.x + r.w / 2, ty = r.y + r.d / 2;
+      cv.rect(tx - 0.8, ty - 0.45, 1.6, 0.9, cls);
+      [-0.5, 0, 0.5].forEach(function (o) {
+        cv.circle(tx + o, ty - 0.65, 0.17, cls);
+        cv.circle(tx + o, ty + 0.65, 0.17, cls);
+      });
+      r.labelY = r.y + r.d - 0.85;
+    }
+  } else if (r.type === "kitchen") {
+    cv.rect(r.x + 0.1, r.y + r.d - 0.6, r.w - 0.2, 0.5, cls);
+
+    
