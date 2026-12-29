@@ -1103,7 +1103,6 @@ function circuitsTable(E, stats) {
   });
   return h + "</table>";
 }
-
 export function buildHtml(m, svgs, E, wet, stats) {
   const w = m.warnings.map(function (x) { return '<div class="warn">⚠️ ' + esc(x) + "</div>"; }).join("");
   const main = stats.main ? stats.main + " أمبير (أحادي الطور)" : "ثلاثي الطور (الحمل كبير)";
@@ -1175,14 +1174,17 @@ export function buildHtml(m, svgs, E, wet, stats) {
   const tabs = [["plan", "🏠 المخطط"], ["elec", "⚡ الكهرباء"], ["plumb", "🚿 المياه والصرف"], ["qty", "📊 الكميات"], ["notes", "📝 الملاحظات"]];
   const body =
     '<div class="tabs">' + tabs.map(function (t, i) { return '<button data-t="' + t[0] + '"' + (i === 0 ? ' class="on"' : "") + ">" + t[1] + "</button>"; }).join("") + "</div>" +
-    '<div class="sec on" id="s-plan">' + w + '<div class="box">' + svgs.plan + "</div></div>" +
+    '<div class="sec on" id="s-plan">' + w +
+    '<div class="tools"><button id="t-furn" class="on">🪑 الأثاث</button><button id="t-dim" class="on">📐 الأبعاد</button><button id="t-lbl" class="on">🏷️ الأسماء</button><button id="t-ruler">📏 مسطرة</button><button id="t-print">🖨️ طباعة</button><span id="r-out" class="rout"></span></div>' +
+    '<div class="box" id="plan-box">' + svgs.plan + "</div></div>" +
     '<div class="sec" id="s-elec"><div class="box">' + svgs.elec + '</div><div class="card" style="margin-top:8px"><span class="muted">💡 إنارة ✕ · ⏻ مفتاح · ◯ قابس · AC مكيّف · K طبّاخ · F براد · WH سخان · DB لوحة التوزيع</span></div>' + elecNotes + "</div>" +
     '<div class="sec" id="s-plumb"><div class="box">' + svgs.plumb + '</div><div class="card" style="margin-top:8px"><span class="muted">أزرق: ماء بارد ⌀20–25 · أحمر متقطع: ماء ساخن · بني: صرف ⌀50–110 · S: عمود صرف · MH: غرفة تفتيش</span></div>' + plumbNotes + "</div>" +
     '<div class="sec" id="s-qty">' + qtyNotes + disclaimer + "</div>" +
     '<div class="sec" id="s-notes">' + notes + "</div>" +
-    "<script>(function(){var b=document.querySelectorAll('.tabs button');b.forEach(function(x){x.onclick=function(){b.forEach(function(y){y.classList.remove('on')});x.classList.add('on');document.querySelectorAll('.sec').forEach(function(s){s.classList.remove('on')});document.getElementById('s-'+x.dataset.t).classList.add('on');window.scrollTo(0,0)}})})()</script>";
-  return '<!doctype html><html dir="rtl" lang="ar"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>' + esc(m.prog.title) + "</title><style>" + PAGE_CSS + CSS + "</style></head><body>" + body + "</body></html>";
+    "<script>(function(){var b=document.querySelectorAll('.tabs button');b.forEach(function(x){x.onclick=function(){b.forEach(function(y){y.classList.remove('on')});x.classList.add('on');document.querySelectorAll('.sec').forEach(function(s){s.classList.remove('on')});document.getElementById('s-'+x.dataset.t).classList.add('on');window.scrollTo(0,0)}});function tg(id,cls){var el=document.getElementById(id);if(!el)return;el.onclick=function(){el.classList.toggle('on');document.body.classList.toggle(cls)}}tg('t-furn','hide-furn');tg('t-dim','hide-dim');tg('t-lbl','hide-lbl');var pr=document.getElementById('t-print');if(pr)pr.onclick=function(){window.print()};var rm=false,p1=null,rb=document.getElementById('t-ruler'),ro=document.getElementById('r-out'),svg=document.getElementById('svg-plan');if(rb&&svg){rb.onclick=function(){rm=!rm;p1=null;rb.classList.toggle('on',rm);svg.querySelectorAll('.r-mark').forEach(function(n){n.remove()});ro.textContent=rm?'اضغط نقطتين على المخطط':''};svg.addEventListener('click',function(ev){if(!rm)return;var pt=svg.createSVGPoint();pt.x=ev.clientX;pt.y=ev.clientY;var ctm=svg.getScreenCTM();if(!ctm)return;var p=pt.matrixTransform(ctm.inverse());var ns='http://www.w3.org/2000/svg';var c=document.createElementNS(ns,'circle');c.setAttribute('cx',p.x);c.setAttribute('cy',p.y);c.setAttribute('r',6);c.setAttribute('fill','#dc2626');c.setAttribute('class','r-mark');svg.appendChild(c);if(!p1){p1=p;ro.textContent='اختر النقطة الثانية'}else{var ln=document.createElementNS(ns,'line');ln.setAttribute('x1',p1.x);ln.setAttribute('y1',p1.y);ln.setAttribute('x2',p.x);ln.setAttribute('y2',p.y);ln.setAttribute('stroke','#dc2626');ln.setAttribute('stroke-width',2.5);ln.setAttribute('stroke-dasharray','6 4');ln.setAttribute('class','r-mark');svg.appendChild(ln);var d=Math.hypot(p.x-p1.x,p.y-p1.y)/50;ro.textContent='المسافة ≈ '+(Math.round(d*100)/100)+' م';p1=null}});}})()</script>";
+  return '<!doctype html><html dir="rtl" lang="ar"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>' + esc(m.prog.title) + "</title><style>" + PAGE_CSS + CSS + ".tools{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px;align-items:center}.tools button{border:1px solid #cbd5e1;border-radius:16px;padding:6px 11px;background:#fff;color:#0f172a;font:600 13px inherit;font-family:inherit}.tools button.on{background:#0f766e;color:#fff;border-color:#0f766e}.rout{font-size:13px;font-weight:700;color:#b91c1c}body.hide-furn .furn{display:none}body.hide-dim .dim,body.hide-dim .dimt{display:none}body.hide-lbl .rn,body.hide-lbl .ra,body.hide-lbl .rd{display:none}@media print{.tools{display:none!important}.r-mark{display:none!important}}</style></head><body>" + body + "</body></html>";
 }
+
 
 // ===================== الواجهة الرئيسية =====================
 const PROG_SYS =
