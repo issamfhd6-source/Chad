@@ -1,5 +1,6 @@
 // وكيل الهندسة: يحوّل الطلب إلى مخطط معماري + كهرباء + مياه عذبة + صرف صحي (SVG داخل صفحة HTML)
 import { chatFailover } from "./providers.js";
+import { buildEditorHtml } from "./editor.js";
 
 export const ARCH_SYSTEM =
   "You are a senior civil/architectural engineer in the Levant region (houses, apartments, villas). " +
