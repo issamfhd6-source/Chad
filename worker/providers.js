@@ -169,7 +169,7 @@ export function candidates(env, opts) {
     });
   }
   if (has(env.MISTRAL_API_KEY)) {
-    uniq(list(env.MISTRAL_MODELS).concat(["mistral-large-latest", "mistral-small-latest"])).forEach(function (m) {
+    uniq(list(env.MISTRAL_MODELS).concat(["codestral-latest", "mistral-large-latest", "mistral-small-latest"])).forEach(function (m) {
       add("mistral", "mistral:" + m, m, function (x, mt) { return oai(URLS.mistral, env.MISTRAL_API_KEY, m, x, null, mt); });
     });
   }
