@@ -284,7 +284,8 @@ export function layout(prog) {
     if (pub.length) hPub = D; else hPriv = D;
   } else {
     const usable = D - hc;
-    hPriv = clamp(usable * sumPriv / (sumPriv + sumPub), 3.2, usable - 3.2);
+    const minBand = Math.min(3.2, usable * 0.35);
+    hPriv = clamp(usable * sumPriv / (sumPriv + sumPub), minBand, usable - minBand);
     hPriv = snap(hPriv);
     hPub = snap(usable - hPriv);
   }
