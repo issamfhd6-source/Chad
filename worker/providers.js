@@ -196,7 +196,13 @@ export function candidates(env, opts) {
     order = ["cf"].concat(order.filter(function (p) { return p !== "cf"; }));
   }
   const out = [];
-  order.forEach(function (p) { (by[p] || []).forEach(function (c) { out.push(c); }); });
+  order.forEach(function (p) {
+const arr = by[p] || [];
+const sorted = role === "code"
+? arr.slice().sort(function (a, b) { return (CODER_RE.test(b.model) ? 1 : 0) - (CODER_RE.test(a.model) ? 1 : 0); })
+: arr;
+sorted.forEach(function (c) { out.push(c); });
+});
   return out;
 }
 
