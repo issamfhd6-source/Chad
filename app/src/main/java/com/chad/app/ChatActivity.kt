@@ -419,18 +419,41 @@ private fun CcChatScreen(pal: CcPal, themeMode: String, onTheme: (String) -> Uni
         }
     }
 
-    fun send() {
-        val text = input.trim().ifEmpty { if (attachments.isNotEmpty()) "حلّل المرفقات وأخبرني بأهم ما فيها" else "" }
-        if ((text.isEmpty() && attachments.isEmpty()) || busy) return
+        fun send() {
+        val raw = input.trim().ifEmpty { if (attachments.isNotEmpty()) "حلّل المرفقات وأخبرني بأهم ما فيها" else "" }
+        if ((raw.isEmpty() && attachments.isEmpty()) || busy) return
         if (CcAuth.key.isBlank()) {
             loginDialog = true
             return
         }
-        val history = msgs.filter { it.meta != "خطأ" && it.text.isNotBlank() }.takeLast(10).map { it.role to it.text }
-        msgs.add(CcMsg("user", (if (attachments.isNotEmpty()) attachments.joinToString("\n") { "📎 " + it.name } + "\n" else "") + text))
+        var text = raw
+        var switched = false
+        when {
+            raw.startsWith("~") || raw.startsWith("〜") -> { agent = "auto"; text = raw.drop(1).trim(); switched = true }
+            raw.startsWith("&.") -> { agent = "ARCH_ENGINEER"; text = "افتح المحرر"; switched = true }
+            raw == "." && agent == "ARCH_ENGINEER" -> { text = "افتح المحرر" }
+            raw.startsWith("&") -> { agent = "ARCH_ENGINEER"; text = raw.drop(1).trim(); switched = true }
+            raw.startsWith("#") -> { agent = "ANDROID_ARCHITECT"; text = raw.drop(1).trim(); switched = true }
+            raw.startsWith("§") -> { agent = "PACKAGER_AGENT"; text = raw.drop(1).trim(); switched = true }
+            raw.startsWith("%") -> { agent = "QA_AGENT"; text = raw.drop(1).trim(); switched = true }
+        }
+        val chosen = agent
+        if (text.isEmpty() && attachments.isEmpty()) {
+            input = ""
+            if (switched) {
+                val lbl = CC_AGENT_LIST.firstOrNull { it.key == chosen }?.let { it.emoji + " " + it.label } ?: chosen
+                msgs.add(CcMsg("assistant", "تم التحويل إلى مجال: $lbl", chosen))
+                ccSave(prefs, msgs)
+            }
+            return
+        }
+        val lastResetIdx = msgs.indexOfLast { it.meta == "مشروع جديد" }
+        val history = msgs.filterIndexed { i, m ->
+            i > lastResetIdx && m.meta != "خطأ" && m.text.isNotBlank() && m.meta.startsWith(chosen)
+        }.takeLast(10).map { it.role to it.text }
+        msgs.add(CcMsg("user", (if (attachments.isNotEmpty()) attachments.joinToString("\n") { "📎 " + it.name } + "\n" else "") + text, chosen))
         input = ""
         busy = true
-        val chosen = agent
         pendingVerb = ccIntentVerb(text, chosen)
         CcAtt.pending = attachments.toList()
         attachments.clear()
