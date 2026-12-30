@@ -92,7 +92,7 @@ export async function handleAgent(body, env) {
   const ctx = projectContext(project, prompt);
   messages.push({ role: "user", content: buildUserContent(ctx ? ctx + "\n\nREQUEST:\n" + prompt : prompt, body.attachments) });
   try {
-    const out = await chatFailover(env, messages, { role: ROLE[agent] || "chat" });
+    const out = await chatFailover(env, messages, { role: ROLE[agent] || "chat", maxTokens: ROLE[agent] === "code" ? 8000 : 4500 });
     const res = { success: true, task: "agent", agent: agent, provider: out.provider, notice: out.notice || "", tried: out.tried || [], switched: out.switched || [], routed: routed, routeReason: routeReason };
     if (agent === "PACKAGER_AGENT") {
       const pk = flutter
