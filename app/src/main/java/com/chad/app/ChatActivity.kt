@@ -419,45 +419,44 @@ private fun CcChatScreen(pal: CcPal, themeMode: String, onTheme: (String) -> Uni
         }
     }
 
-        fun send() {
-        val raw = input.trim().ifEmpty { if (attachments.isNotEmpty()) "حلّل المرفقات وأخبرني بأهم ما فيها" else "" }
-        if ((raw.isEmpty() && attachments.isEmpty()) || busy) return
+    fun send() {
+        val text = input.trim().ifEmpty { if (attachments.isNotEmpty()) "حلّل المرفقات وأخبرني بأهم ما فيها" else "" }
+        if ((text.isEmpty() && attachments.isEmpty()) || busy) return
         if (CcAuth.key.isBlank()) {
             loginDialog = true
             return
         }
-        // قراءة رمز المجال من بداية الرسالة (يبقى ثابتاً حتى تكتب رمز مجال آخر)
-        var text = raw
-        var switched = false
-        when {
-            raw.startsWith("~") || raw.startsWith("〜") -> { agent = "auto"; text = raw.drop(1).trim(); switched = true }
-            raw.startsWith("&.") -> { agent = "ARCH_ENGINEER"; text = "افتح المحرر"; switched = true }
-            raw == "." && agent == "ARCH_ENGINEER" -> { text = "افتح المحرر" }
-            raw.startsWith("&") -> { agent = "ARCH_ENGINEER"; text = raw.drop(1).trim(); switched = true }
-            raw.startsWith("#") -> { agent = "ANDROID_ARCHITECT"; text = raw.drop(1).trim(); switched = true }
-            raw.startsWith("§") -> { agent = "PACKAGER_AGENT"; text = raw.drop(1).trim(); switched = true }
-            raw.startsWith("%") -> { agent = "QA_AGENT"; text = raw.drop(1).trim(); switched = true }
-        }
-        val chosen = agent
-        // إذا كتب المستخدم الرمز وحده (مثل # أو & أو ~) نبدّل المجال محلياً بصفر توكنز
-        if (text.isEmpty() && attachments.isEmpty()) {
-            input = ""
-            if (switched) {
-                val lbl = CC_AGENT_LIST.firstOrNull { it.key == chosen }?.let { it.emoji + " " + it.label } ?: chosen
-                msgs.add(CcMsg("assistant", "تم التحويل إلى مجال: $lbl", chosen))
-                ccSave(prefs, msgs)
-            }
-            return
-        }
-        val lastResetIdx = msgs.indexOfLast { it.meta == "مشروع جديد" }
-        // فصل سياق المحادثة: نرسل فقط رسائل نفس المجال الحالي (بعد آخر مشروع جديد)
-        val history = msgs.filterIndexed { i, m ->
-            i > lastResetIdx && m.meta != "خطأ" && m.text.isNotBlank() && m.meta.startsWith(chosen)
-        }.takeLast(10).map { it.role to it.text }
-        msgs.add(CcMsg("user", (if (attachments.isNotEmpty()) attachments.joinToString("\n") { "📎 " + it.name } + "\n" else "") + text, chosen))
+        val history = msgs.filter { it.meta != "خطأ" && it.text.isNotBlank() }.takeLast(10).map { it.role to it.text }
+        msgs.add(CcMsg("user", (if (attachments.isNotEmpty()) attachments.joinToString("\n") { "📎 " + it.name } + "\n" else "") + text))
         input = ""
         busy = true
+        val chosen = agent
         pendingVerb = ccIntentVerb(text, chosen)
+        CcAtt.pending = attachments.toList()
+        attachments.clear()
+        val lastReset = msgs.indexOfLast { it.meta == "مشروع جديد" }
+        CcProject.json = msgs.filterIndexed { i, m -> i > lastReset && m.pkg.isNotEmpty() }.lastOrNull()?.pkg.orEmpty()
+        reqId += 1
+        val myId = reqId
+        scope.launch {
+            val res = withContext(Dispatchers.IO) {
+                if (chosen.startsWith("TOOL_")) {
+                    val tr = ccToolCall(ctx, ccBase(ctx), text, chosen)
+                    CcMsg("assistant", tr.text, tr.meta, media = tr.media)
+                } else {
+                    ccCall(ctx, text, chosen, history)
+                }
+            }
+            CcAtt.pending = emptyList()
+            if (myId == reqId) {
+                msgs.add(res)
+                busy = false
+                if (res.meta != "خطأ" && res.meta.contains("·")) lastProvider = res.meta.substringAfter("·").substringBefore("·").trim()
+                ccSave(prefs, msgs)
+            }
+        }
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()

@@ -34,8 +34,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -463,14 +461,19 @@ internal fun CcTyping(pal: CcPal, status: String, secs: Int, onStop: () -> Unit)
         }
     }
 }
+
 internal class CcAgentInfo(val key: String, val emoji: String, val label: String)
-// قائمة المجالات الرئيسية مع الرمز المختصر لكل مجال (عدّل الاسم هنا متى شئت)
+
 internal val CC_AGENT_LIST = listOf(
-    CcAgentInfo("auto", "✨", "تلقائي · المحادثة العامة (~)"),
-    CcAgentInfo("ANDROID_ARCHITECT", "💻", "برمجة / أندرويد (#)"),
-    CcAgentInfo("ARCH_ENGINEER", "🏗️", "هندسة ومخططات (&) · المحرر (.)"),
-    CcAgentInfo("PACKAGER_AGENT", "📦", "حزم وبناء (§)"),
-    CcAgentInfo("QA_AGENT", "🔍", "بحث واستعلام / مراجعة (%)")
+    CcAgentInfo("auto", "✨", "تلقائي"),
+    CcAgentInfo("ANDROID_ARCHITECT", "💻", "برمجة"),
+    CcAgentInfo("ARCH_ENGINEER", "🏗️", "هندسة"),
+    CcAgentInfo("PACKAGER_AGENT", "📦", "حزم"),
+    CcAgentInfo("QA_AGENT", "🔍", "جودة"),
+    CcAgentInfo("DEPLOY_AGENT", "🚀", "نشر"),
+    CcAgentInfo("MEDIA_AGENT", "🎬", "وسائط"),
+    CcAgentInfo("TOOL_IMAGE", "🎨", "صورة"),
+    CcAgentInfo("TOOL_TTS", "🔊", "صوت")
 )
 
 internal fun ccAgentEmoji(meta: String): String {
@@ -478,45 +481,28 @@ internal fun ccAgentEmoji(meta: String): String {
     return "✨"
 }
 
-// زر القائمة المنسدلة لاختيار المجال النشط (مثبّت افتراضياً على تلقائي)
 @Composable
 internal fun CcAgentBar(pal: CcPal, selected: String, onSelect: (String) -> Unit) {
-    var open by remember { mutableStateOf(false) }
-    val cur = CC_AGENT_LIST.firstOrNull { it.key == selected } ?: CC_AGENT_LIST.first()
-    Box(
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 10.dp, vertical = 6.dp)
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        // الزر الرئيسي الذي يفتح القائمة المنسدلة
-        Row(
-            modifier = Modifier
-                .clip(RoundedCornerShape(14.dp))
-                .background(pal.chipOn)
-                .clickable { open = true }
-                .padding(horizontal = 14.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Text(cur.emoji + " " + cur.label, fontSize = 13.sp, color = pal.chipTextOn, fontWeight = FontWeight.Bold)
-            Text("▾", fontSize = 13.sp, color = pal.chipTextOn)
-        }
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-            CC_AGENT_LIST.forEach { a ->
-                val isSel = a.key == cur.key
-                DropdownMenuItem(
-                    text = {
-                        Text(
-                            a.emoji + " " + a.label,
-                            fontWeight = if (isSel) FontWeight.Bold else FontWeight.Normal
-                        )
-                    },
-                    onClick = {
-                        open = false
-                        onSelect(a.key)
-                    }
-                )
-            }
+        CC_AGENT_LIST.forEach { a ->
+            val sel = a.key == selected
+            Text(
+                a.emoji + " " + a.label,
+                fontSize = 13.sp,
+                color = if (sel) pal.chipTextOn else pal.chipText,
+                fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(if (sel) pal.chipOn else pal.chip)
+                    .clickable { onSelect(a.key) }
+                    .padding(horizontal = 14.dp, vertical = 7.dp)
+            )
         }
     }
 }
