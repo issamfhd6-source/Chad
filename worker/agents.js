@@ -55,16 +55,6 @@ export async function handleAgent(body, env) {
   let agent = String(body.agent || "auto").toUpperCase();
   let routed = false;
   let routeReason = "";
-  const pTrim = prompt.trim();
-  if (pTrim.startsWith("〜") || pTrim.startsWith("~")) { agent = "auto"; prompt = pTrim.slice(1).trim() || "مرحباً"; }
-  else if (pTrim.startsWith("&.")) { agent = "ARCH_ENGINEER"; prompt = "افتح المحرر"; }
-  else if (pTrim === "." && agent === "ARCH_ENGINEER") { prompt = "افتح المحرر"; }
-  else if (pTrim.startsWith("&")) { agent = "ARCH_ENGINEER"; prompt = pTrim.slice(1).trim() || "افتح المحرر"; }
-  else if (pTrim.startsWith("#")) { agent = "ANDROID_ARCHITECT"; prompt = pTrim.slice(1).trim(); }
-  else if (pTrim.startsWith("§")) { agent = "PACKAGER_AGENT"; prompt = pTrim.slice(1).trim(); }
-  else if (pTrim.startsWith("%")) { agent = "QA_AGENT"; prompt = pTrim.slice(1).trim(); }
-  if (!prompt) prompt = "مرحباً";
-
   if (!SYSTEMS[agent]) {
     const r = routeIntent(prompt, { hasProject: project.length > 0 });
     routed = true;
