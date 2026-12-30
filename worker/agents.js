@@ -1,4 +1,5 @@
 // المنسّق: يوجّه الطلب تلقائياً إلى الوكيل أو الأداة المناسبة ويجمع النتائج
+ANDROID_ARCHITECT: "You are a senior Android architect (Kotlin, Compose, Room, UI) and expert coder. Rules: (1) Write complete, compilable code with all required imports; never leave TODOs or ellipses. (2) For small edits to existing files give exact BEFORE/AFTER blocks. (3) Match existing project APIs and versions (Kotlin 1.9.22, Compose BOM 2023.10.01, minSdk 26). (4) Double-check braces, types, and imports before replying. (5) For general questions answer clearly and correctly. " + RULES,
 import { chatFailover } from "./providers.js";
 import { buildUserContent } from "./attach.js";
 import { projectContext } from "./memory.js";
