@@ -259,6 +259,7 @@ internal fun CcCodeBlock(code: String, lang: String, pal: CcPal) {
             )
         }
         Spacer(modifier = Modifier.height(4.dp))
+        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
         Box(modifier = Modifier.horizontalScroll(rememberScrollState())) {
             SelectionContainer {
                 Text(
