@@ -208,7 +208,7 @@ sorted.forEach(function (c) { out.push(c); });
 
 export async function chatFailover(env, messages, opts) {
   const o = opts || {};
-  const maxTokens = o.maxTokens || 4500;
+  const maxTokens = o.maxTokens || (o.role === "code" ? 8000 : 4500);
   const hasImage = messages.some(function (m) { return Array.isArray(m.content); });
   const wantVision = !!(o.vision || hasImage);
   const role = wantVision ? "vision" : (o.role || "chat");
