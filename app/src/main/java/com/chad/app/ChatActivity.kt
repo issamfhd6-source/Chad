@@ -118,7 +118,46 @@ private fun ccSave(p: android.content.SharedPreferences, list: List<CcMsg>) {
     list.takeLast(40).forEach {
         a.put(JSONObject().put("r", it.role).put("t", it.text).put("m", it.meta).put("ts", it.ts).put("p", it.pkg).put("md", it.media))
     }
-    p.edit().putString("chat_history", a.toString()).apply()
+        p.edit().putString("chat_history", a.toString()).apply()
+}
+
+private data class CcSession(val id: String, val title: String, val ts: Long, val msgs: List<CcMsg>)
+
+private fun ccLoadSessions(p: android.content.SharedPreferences): List<CcSession> = try {
+    val a = JSONArray(p.getString("chat_sessions", "[]"))
+    (0 until a.length()).map { i ->
+        val o = a.getJSONObject(i)
+        val ma = o.optJSONArray("msgs") ?: JSONArray()
+        val ml = (0 until ma.length()).map { k ->
+            val m = ma.getJSONObject(k)
+            CcMsg(m.getString("r"), m.getString("t"), m.optString("m"), m.optLong("ts", 0L), m.optString("p"), m.optString("md"))
+        }
+        CcSession(o.getString("id"), o.optString("title", "محادثة"), o.optLong("ts", 0L), ml)
+    }
+} catch (e: Exception) {
+    emptyList()
+}
+
+private fun ccSaveSessions(p: android.content.SharedPreferences, list: List<CcSession>) {
+    val a = JSONArray()
+    list.take(30).forEach { s ->
+        val ma = JSONArray()
+        s.msgs.takeLast(40).forEach {
+            ma.put(JSONObject().put("r", it.role).put("t", it.text).put("m", it.meta).put("ts", it.ts).put("p", it.pkg).put("md", it.media))
+        }
+        a.put(JSONObject().put("id", s.id).put("title", s.title).put("ts", s.ts).put("msgs", ma))
+    }
+    p.edit().putString("chat_sessions", a.toString()).apply()
+}
+
+private fun ccArchiveCurrent(p: android.content.SharedPreferences, list: List<CcMsg>) {
+    if (list.isEmpty()) return
+    val firstUser = list.firstOrNull { it.role == "user" && it.text.isNotBlank() }?.text ?: "محادثة بدون عنوان"
+    val title = firstUser.replace("\n", " ").trim().take(36)
+    val now = System.currentTimeMillis()
+    val s = CcSession(now.toString(), title, now, list.toList())
+    val updated = listOf(s) + ccLoadSessions(p).filter { it.id != s.id }
+    ccSaveSessions(p, updated)
 }
 
 private fun ccSaveMedia(ctx: Context, j: JSONObject): String {
