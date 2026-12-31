@@ -797,22 +797,22 @@ private fun CcChatScreen(pal: CcPal, themeMode: String, onTheme: (String) -> Uni
                 verticalAlignment = Alignment.Bottom
             ) {
                 
-                                Box {
-                    Box(
-                        modifier = Modifier
-                            .size(46.dp)
-                            .clip(CircleShape)
-                            .background(pal.input)
-                            .clickable { attachMenu = true },
-                        contentAlignment = Alignment.Center
-                    ) { Text("＋", color = pal.accent, fontSize = 22.sp) }
-                    DropdownMenu(expanded = attachMenu, onDismissRequest = { attachMenu = false }) {
-                        DropdownMenuItem(text = { Text("🖼️ صورة") }, onClick = { attachMenu = false; picker.launch("image/*") })
-                        DropdownMenuItem(text = { Text("🎬 فيديو") }, onClick = { attachMenu = false; picker.launch("video/*") })
-                        DropdownMenuItem(text = { Text("🎙️ صوت") }, onClick = { attachMenu = false; picker.launch("audio/*") })
-                        DropdownMenuItem(text = { Text("📄 ملف أو مشروع") }, onClick = { attachMenu = false; picker.launch("*/*") })
-                    }
-                                }
+                                                Box(
+                    modifier = Modifier
+                        .size(46.dp)
+                        .clip(CircleShape)
+                        .background(if (attachMenu) pal.accent else pal.input)
+                        .clickable { attachMenu = !attachMenu },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        if (attachMenu) "×" else "＋",
+                        color = if (attachMenu) Color.White else pal.accent,
+                        fontSize = 22.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                                                }
+                                                
                 Spacer(modifier = Modifier.width(6.dp))
                 Box(
                     modifier = Modifier
