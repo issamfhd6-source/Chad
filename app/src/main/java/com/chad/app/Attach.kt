@@ -457,10 +457,10 @@ private fun ccAttAudio(ctx: Context, uri: Uri, label: String, mime: String): Lis
 
 internal fun ccAttPick(ctx: Context, uri: Uri, haveCount: Int, haveChars: Int, onOk: (List<CcAttach>) -> Unit) {
     val ui = Handler(Looper.getMainLooper())
-    if (haveCount >= 4) {
-        Toast.makeText(ctx, "الحد الأقصى 4 مرفقات", Toast.LENGTH_SHORT).show()
+        if (haveCount >= 6) {
+        Toast.makeText(ctx, "الحد الأقصى 6 مرفقات", Toast.LENGTH_SHORT).show()
         return
-    }
+        }
     Toast.makeText(ctx, "⏳ جاري تجهيز المرفق...", Toast.LENGTH_SHORT).show()
     Thread {
         var list: List<CcAttach> = emptyList()
