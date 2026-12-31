@@ -581,6 +581,20 @@ private fun CcChatScreen(pal: CcPal, themeMode: String, onTheme: (String) -> Uni
                             menu = false
                             ctx.startActivity(Intent(ctx, MainActivity::class.java))
                         })
+                                                DropdownMenuItem(text = { Text("➕ محادثة جديدة (حفظ الحالية)") }, onClick = {
+                            menu = false
+                            if (msgs.isNotEmpty()) ccArchiveCurrent(prefs, msgs.toList())
+                            msgs.clear()
+                            attachments.clear()
+                            input = ""
+                            ccSave(prefs, msgs)
+                            Toast.makeText(ctx, "تم حفظ المحادثة وبدء محادثة جديدة", Toast.LENGTH_SHORT).show()
+                        })
+                        DropdownMenuItem(text = { Text("🗂 سجل المحادثات") }, onClick = {
+                            menu = false
+                            sessions = ccLoadSessions(prefs)
+                            historyDialog = true
+                        })
                         DropdownMenuItem(text = { Text("🆕 مشروع جديد (نسيان الحالي)") }, onClick = {
                             menu = false
                             prefs.edit().putBoolean("proj_zip_active", false).apply()
