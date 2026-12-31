@@ -610,67 +610,30 @@ private fun CcChatScreen(pal: CcPal, themeMode: String, onTheme: (String) -> Uni
                             .clickable { menu = true }
                             .padding(horizontal = 12.dp, vertical = 2.dp)
                     )
-                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                        DropdownMenuItem(text = { Text("🛠️ مركز الصيانة") }, onClick = { menu = false; maintDialog = true })
-                        DropdownMenuItem(text = { Text("⬆️ تحديث CHAD (بناء + تثبيت)") }, onClick = {
+                    
+                                            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                        DropdownMenuItem(text = { Text("➕ محادثة جديدة") }, onClick = {
                             menu = false
-                            val idx = msgs.size
-                            msgs.add(CcMsg("assistant", "⏳ أبدأ التحديث...", "تحديث"))
-                            Thread {
-                                val r = ccSelfUpdateFlow(ctx) { p ->
-                                    ccUi { if (idx < msgs.size) msgs[idx] = msgs[idx].copy(text = p) }
-                                }
-                                ccUi {
-                                    if (idx < msgs.size) msgs[idx] = msgs[idx].copy(text = r)
-                                    ccSave(prefs, msgs)
-                                }
-                            }.start()
-                        })
-                        DropdownMenuItem(text = { Text("🧰 الأدوات (فيديو وتعديل الصور)") }, onClick = {
-                            menu = false
-                            ctx.startActivity(Intent(ctx, MainActivity::class.java))
-                        })
-                                                DropdownMenuItem(text = { Text("➕ محادثة جديدة (حفظ الحالية)") }, onClick = {
-                            menu = false
-                            if (msgs.isNotEmpty()) ccArchiveCurrent(prefs, msgs.toList())
+                            if (msgs.isNotEmpty()) ccUpsertSession(prefs, currentSessionId, msgs.toList())
                             msgs.clear()
                             attachments.clear()
                             input = ""
+                            lastProvider = ""
+                            currentSessionId = System.currentTimeMillis().toString()
+                            prefs.edit().putString("current_session_id", currentSessionId).apply()
                             ccSave(prefs, msgs)
-                            Toast.makeText(ctx, "تم حفظ المحادثة وبدء محادثة جديدة", Toast.LENGTH_SHORT).show()
                         })
                         DropdownMenuItem(text = { Text("🗂 سجل المحادثات") }, onClick = {
                             menu = false
+                            if (msgs.isNotEmpty()) ccUpsertSession(prefs, currentSessionId, msgs.toList())
                             sessions = ccLoadSessions(prefs)
                             historyDialog = true
-                        })
-                        DropdownMenuItem(text = { Text("🆕 مشروع جديد (نسيان الحالي)") }, onClick = {
-                            menu = false
-                            prefs.edit().putBoolean("proj_zip_active", false).apply()
-                            msgs.add(CcMsg("assistant", "بدأنا مشروعاً جديداً. لن أعدّل المشروع السابق بعد الآن.", "مشروع جديد"))
-                            ccSave(prefs, msgs)
-                        })
-                        DropdownMenuItem(text = { Text("📥 تنزيل وتثبيت آخر APK لمشروعك") }, onClick = {
-                            menu = false
-                            msgs.add(CcMsg("assistant", "⏳ جاري البحث عن آخر APK جاهز...", "تنزيل"))
-                            ccDownloadApk(ctx) { r ->
-                                msgs.add(CcMsg("assistant", r, "تنزيل"))
-                                ccSave(prefs, msgs)
-                            }
-                        })
-                        DropdownMenuItem(text = { Text("🔧 أصلح بناء آخر مشروع") }, onClick = {
-                            menu = false
-                            msgs.add(CcMsg("assistant", "⏳ جاري فحص آخر بناء وإصلاحه...", "إصلاح"))
-                            ccRepoFix(ctx) { r ->
-                                msgs.add(CcMsg("assistant", r, "إصلاح"))
-                                ccSave(prefs, msgs)
-                            }
                         })
                         DropdownMenuItem(text = { Text("📋 نسخ المحادثة كاملة") }, onClick = {
                             menu = false
                             val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                             cm.setPrimaryClip(ClipData.newPlainText("chat", ccConvText(ctx, msgs.toList())))
-                            Toast.makeText(ctx, "تم نسخ المحادثة. إن كانت طويلة جداً استخدم «مشاركة كملف»", Toast.LENGTH_LONG).show()
+                            Toast.makeText(ctx, "تم نسخ المحادثة", Toast.LENGTH_SHORT).show()
                         })
                         DropdownMenuItem(text = { Text("📤 مشاركة المحادثة كملف") }, onClick = {
                             menu = false
@@ -682,21 +645,13 @@ private fun CcChatScreen(pal: CcPal, themeMode: String, onTheme: (String) -> Uni
                                 Toast.makeText(ctx, "تعذر إنشاء الملف: " + e.message, Toast.LENGTH_LONG).show()
                             }
                         })
-                        DropdownMenuItem(
-                            text = { Text("🌓 المظهر: " + (if (themeMode == "dark") "داكن" else if (themeMode == "light") "فاتح" else "تلقائي")) },
-                            onClick = {
-                                menu = false
-                                onTheme(if (themeMode == "auto") "dark" else if (themeMode == "dark") "light" else "auto")
-                            }
-                        )
                         DropdownMenuItem(text = { Text("🧹 مسح المحادثة") }, onClick = {
                             menu = false
                             msgs.clear()
                             ccSave(prefs, msgs)
                         })
-                        DropdownMenuItem(text = { Text("🔑 مفتاح الوصول") }, onClick = { menu = false; loginDialog = true })
-                        DropdownMenuItem(text = { Text("🚪 تسجيل الخروج") }, onClick = { menu = false; logoutDialog = true })
-                    }
+                        DropdownMenuItem(text = { Text("⚙️ الإعدادات") }, onClick = { menu = false; settingsDialog = true })
+                                            }
                 }
             }
 
