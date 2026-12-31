@@ -405,7 +405,9 @@ private fun CcChatScreen(pal: CcPal, themeMode: String, onTheme: (String) -> Uni
     var reqId by remember { mutableStateOf(0) }
     var menu by remember { mutableStateOf(false) }
     var maintDialog by remember { mutableStateOf(false) }
-    var logoutDialog by remember { mutableStateOf(false) }
+        var logoutDialog by remember { mutableStateOf(false) }
+    var historyDialog by remember { mutableStateOf(false) }
+    var sessions by remember { mutableStateOf(emptyList<CcSession>()) }
     var loginDialog by remember { mutableStateOf(CcAuth.key.isBlank()) }
     var lastProvider by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
