@@ -268,7 +268,8 @@ internal fun CcCodeBlock(code: String, lang: String, pal: CcPal) {
                     fontSize = 12.sp,
                     color = pal.codeText,
                     style = TextStyle(textDirection = TextDirection.Ltr)
-                )
+                    )
+                }
             }
         }
     }
