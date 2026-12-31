@@ -398,7 +398,7 @@ internal fun ccAttLoad(ctx: Context, uri: Uri): List<CcAttach> {
         mime.startsWith("text/") || mime == "application/json" || mime == "application/xml" || ext in CC_TEXT_EXT -> {
             val t = ccAttText(ctx, uri)
             if (t.isBlank()) throw Exception("الملف فارغ")
-            listOf(CcAttach(name, "text", "text/plain", t.take(14000)))
+            listOf(CcAttach(name, "text", "text/plain", t.take(40000)))
         }
         mime.startsWith("audio/") || mime.startsWith("video/") ->
             throw Exception("الصوت والفيديو من «الأدوات» (⋮ ثم الأدوات)")
