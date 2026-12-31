@@ -764,7 +764,60 @@ private fun CcChatScreen(pal: CcPal, themeMode: String, onTheme: (String) -> Uni
     }
 
     if (maintDialog) CcMaintenanceDialog { maintDialog = false }
-    if (loginDialog) {
+        if (historyDialog) {
+        val df = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US)
+        AlertDialog(
+            onDismissRequest = { historyDialog = false },
+            title = { Text("🗂 سجل المحادثات") },
+            text = {
+                Column(
+                    modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (sessions.isEmpty()) {
+                        Text("لا توجد محادثات محفوظة بعد.", fontSize = 13.sp, color = pal.meta)
+                    } else {
+                        sessions.forEach { s ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(pal.bot)
+                                    .clickable {
+                                        if (msgs.isNotEmpty()) ccArchiveCurrent(prefs, msgs.toList())
+                                        msgs.clear()
+                                        msgs.addAll(s.msgs)
+                                        ccSave(prefs, msgs)
+                                        historyDialog = false
+                                    }
+                                    .padding(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(s.title, fontSize = 13.sp, color = pal.text, maxLines = 1)
+                                    Text(df.format(Date(s.ts)) + " · " + s.msgs.size + " رسالة", fontSize = 11.sp, color = pal.meta)
+                                }
+                                Text(
+                                    "🗑",
+                                    fontSize = 16.sp,
+                                    modifier = Modifier
+                                        .clickable {
+                                            val updated = sessions.filter { it.id != s.id }
+                                            ccSaveSessions(prefs, updated)
+                                            sessions = updated
+                                        }
+                                        .padding(horizontal = 6.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { historyDialog = false }) { Text("إغلاق") } }
+        )
+    }
+    if (logoutDialog) {
         CcLoginDialog(pal, CcAuth.key.isNotBlank(), onDone = { loginDialog = false }, onCancel = { loginDialog = false })
     }
     if (logoutDialog) {
