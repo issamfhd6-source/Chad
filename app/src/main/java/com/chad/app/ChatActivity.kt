@@ -839,13 +839,15 @@ private fun CcChatScreen(pal: CcPal, themeMode: String, onTheme: (String) -> Uni
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(10.dp))
                                     .background(pal.bot)
-                                    .clickable {
-                                        if (msgs.isNotEmpty()) ccArchiveCurrent(prefs, msgs.toList())
+                                                                        .clickable {
+                                        if (msgs.isNotEmpty()) ccUpsertSession(prefs, currentSessionId, msgs.toList())
+                                        currentSessionId = s.id
+                                        prefs.edit().putString("current_session_id", currentSessionId).apply()
                                         msgs.clear()
                                         msgs.addAll(s.msgs)
                                         ccSave(prefs, msgs)
                                         historyDialog = false
-                                    }
+                                                                        }           
                                     .padding(10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween
