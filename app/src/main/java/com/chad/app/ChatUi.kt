@@ -531,8 +531,6 @@ internal class CcSuggestion(val emoji: String, val title: String, val prompt: St
 internal val CC_SUGGESTIONS = listOf(
     CcSuggestion("📱", "تطبيق قائمة مهام", "اعمل لي تطبيق قائمة مهام بسيط فيه إضافة وحذف ومربع اختيار", "PACKAGER_AGENT"),
     CcSuggestion("🏠", "مخطط بيت كامل", "ارسم مخطط بيت 3 غرف نوم مساحة 150 متر مع الكهرباء والمياه والصرف الصحي", "ARCH_ENGINEER"),
-    CcSuggestion("🎨", "ولّد صورة", "ولّد صورة لقطة بيضاء تجلس على كرسي أزرق بجانب نافذة", "auto"),
-    CcSuggestion("🔊", "حوّل نصاً إلى صوت", "اقرأ بصوت عربي: «أهلاً بكم في تطبيق تشاد»", "auto"),
     CcSuggestion("🧠", "اشرح لي ViewModel", "اشرح لي ViewModel في أندرويد بمثال بسيط", "auto"),
     CcSuggestion("📎", "ارفع مشروعاً مضغوطاً", "", "auto")
 )
