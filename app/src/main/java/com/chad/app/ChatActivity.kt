@@ -160,6 +160,17 @@ private fun ccArchiveCurrent(p: android.content.SharedPreferences, list: List<Cc
     ccSaveSessions(p, updated)
 }
 
+private fun ccUpsertSession(p: android.content.SharedPreferences, sessionId: String, list: List<CcMsg>) {
+    if (list.isEmpty()) return
+    val firstUser = list.firstOrNull { it.role == "user" && it.text.isNotBlank() }?.text ?: "محادثة جديدة"
+    val title = firstUser.replace("\n", " ").trim().take(36)
+    val now = System.currentTimeMillis()
+    val s = CcSession(sessionId, title, now, list.toList())
+    val updated = listOf(s) + ccLoadSessions(p).filter { it.id != sessionId }
+    ccSaveSessions(p, updated)
+    p.edit().putString("current_session_id", sessionId).apply()
+}
+
 private fun ccSaveMedia(ctx: Context, j: JSONObject): String {
     try {
         val dir = File(ctx.filesDir, "media")
