@@ -821,9 +821,7 @@ private fun CcChatScreen(pal: CcPal, themeMode: String, onTheme: (String) -> Uni
                 val idx = msgs.size
                 msgs.add(CcMsg("assistant", "⏳ أبدأ التحديث...", "تحديث"))
                 Thread {
-                    val r = ccSelfUpdate(ctx) { p ->
-                        ccUi { if (idx < msgs.size) msgs[idx] = msgs[idx].copy(text = p) }
-                    }
+                val r = ccSelfUpdate(ctx)
                     ccUi {
                         if (idx < msgs.size) msgs[idx] = msgs[idx].copy(text = r)
                         ccSave(prefs, msgs)
