@@ -531,8 +531,9 @@ private fun CcChatScreen(pal: CcPal, themeMode: String, onTheme: (String) -> Uni
             if (myId == reqId) {
                 msgs.add(res)
                 busy = false
-                if (res.meta != "خطأ" && res.meta.contains("·")) lastProvider = res.meta.substringAfter("·").substringBefore("·").trim()
+                                if (res.meta != "خطأ" && res.meta.contains("·")) lastProvider = res.meta.substringAfter("·").substringBefore("·").trim()
                 ccSave(prefs, msgs)
+                ccUpsertSession(prefs, currentSessionId, msgs.toList())
             }
         }
     }
