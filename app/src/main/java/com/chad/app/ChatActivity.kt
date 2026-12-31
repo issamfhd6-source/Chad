@@ -423,6 +423,7 @@ private fun CcChatScreen(pal: CcPal, themeMode: String, onTheme: (String) -> Uni
         mutableStateOf(prefs.getString("current_session_id", null) ?: System.currentTimeMillis().toString())
     }
     var attachMenu by remember { mutableStateOf(false) }
+    var settingsDialog by remember { mutableStateOf(false) }
     var loginDialog by remember { mutableStateOf(CcAuth.key.isBlank()) }
     var lastProvider by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
