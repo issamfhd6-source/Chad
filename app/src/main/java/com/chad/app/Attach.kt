@@ -400,8 +400,8 @@ internal fun ccAttLoad(ctx: Context, uri: Uri): List<CcAttach> {
             if (t.isBlank()) throw Exception("الملف فارغ")
             listOf(CcAttach(name, "text", "text/plain", t.take(40000)))
         }
-        mime.startsWith("audio/") || mime.startsWith("video/") ->
-            throw Exception("الصوت والفيديو من «الأدوات» (⋮ ثم الأدوات)")
+                mime.startsWith("video/") -> ccAttVideoFrames(ctx, uri, name)
+        mime.startsWith("audio/") -> ccAttAudio(ctx, uri, name, mime)
         else -> throw Exception("نوع الملف غير مدعوم هنا: " + (if (ext.isEmpty()) mime else ext))
     }
 }
