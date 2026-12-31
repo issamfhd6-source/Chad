@@ -814,7 +814,77 @@ private fun CcChatScreen(pal: CcPal, themeMode: String, onTheme: (String) -> Uni
     }
 
     if (maintDialog) CcMaintenanceDialog { maintDialog = false }
-        if (historyDialog) {
+            if (settingsDialog) {
+        val actions = listOf(
+            "🛠️ مركز الصيانة" to { maintDialog = true },
+            "⬆️ تحديث CHAD (بناء + تثبيت)" to {
+                val idx = msgs.size
+                msgs.add(CcMsg("assistant", "⏳ أبدأ التحديث...", "تحديث"))
+                Thread {
+                    val r = ccSelfUpdate(ctx) { p ->
+                        ccUi { if (idx < msgs.size) msgs[idx] = msgs[idx].copy(text = p) }
+                    }
+                    ccUi {
+                        if (idx < msgs.size) msgs[idx] = msgs[idx].copy(text = r)
+                        ccSave(prefs, msgs)
+                    }
+                }.start()
+            },
+            "🆕 مشروع جديد (نسيان الحالي)" to {
+                prefs.edit().putBoolean("proj_zip_active", false).apply()
+                msgs.add(CcMsg("assistant", "بدأنا مشروعاً جديداً. لن أعدّل المشروع السابق بعد الآن.", "مشروع جديد"))
+                ccSave(prefs, msgs)
+            },
+            "📥 تنزيل آخر APK لمشروعك" to {
+                msgs.add(CcMsg("assistant", "⏳ جاري البحث عن آخر APK جاهز...", "تنزيل"))
+                ccDownloadApk(ctx) { r ->
+                    msgs.add(CcMsg("assistant", r, "تنزيل"))
+                    ccSave(prefs, msgs)
+                }
+            },
+            "🔧 أصلح بناء آخر مشروع" to {
+                msgs.add(CcMsg("assistant", "⏳ جاري فحص آخر بناء وإصلاحه...", "إصلاح"))
+                ccRepoFix(ctx) { r ->
+                    msgs.add(CcMsg("assistant", r, "إصلاح"))
+                    ccSave(prefs, msgs)
+                }
+            },
+            ("🌓 المظهر: " + (if (themeMode == "dark") "داكن" else if (themeMode == "light") "فاتح" else "تلقائي")) to {
+                onTheme(if (themeMode == "auto") "dark" else if (themeMode == "dark") "light" else "auto")
+            },
+            "🔑 مفتاح الوصول" to { loginDialog = true },
+            "🚪 تسجيل الخروج" to { logoutDialog = true }
+        )
+        AlertDialog(
+            onDismissRequest = { settingsDialog = false },
+            title = { Text("⚙️ الإعدادات") },
+            text = {
+                Column(
+                    modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    actions.forEach { (label, run) ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(pal.bot)
+                                .clickable {
+                                    settingsDialog = false
+                                    run()
+                                }
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(label, fontSize = 14.sp, color = pal.text)
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { settingsDialog = false }) { Text("إغلاق") } }
+        )
+    }
+    if (historyDialog) {
         val df = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US)
         AlertDialog(
             onDismissRequest = { historyDialog = false },
