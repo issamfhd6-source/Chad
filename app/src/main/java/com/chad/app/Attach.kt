@@ -406,6 +406,55 @@ internal fun ccAttLoad(ctx: Context, uri: Uri): List<CcAttach> {
     }
 }
 
+private fun ccAttVideoFrames(ctx: Context, uri: Uri, label: String): List<CcAttach> {
+    val mmr = MediaMetadataRetriever()
+    val out = ArrayList<CcAttach>()
+    try {
+        mmr.setDataSource(ctx, uri)
+        val durMs = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+        val timesUs = if (durMs > 2500L) {
+            listOf(durMs * 100L, durMs * 300L, durMs * 500L, durMs * 700L, durMs * 900L)
+        } else if (durMs > 1000L) {
+            listOf(durMs * 200L, durMs * 500L, durMs * 800L)
+        } else {
+            listOf(0L)
+        }
+        timesUs.forEachIndexed { i, tUs ->
+            val raw = mmr.getFrameAtTime(tUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+            if (raw != null) {
+                val maxW = 1024
+                val scaled = if (raw.width > maxW) {
+                    val h = (raw.height * maxW / raw.width).coerceAtLeast(1)
+                    Bitmap.createScaledBitmap(raw, maxW, h, true)
+                } else raw
+                out.add(CcAttach(label + " (لقطة " + (i + 1) + ")", "image", "image/jpeg", ccAttEncode(scaled)))
+            }
+        }
+    } finally {
+        try { mmr.release() } catch (_: Throwable) {}
+    }
+    if (out.isEmpty()) throw Exception("تعذر استخراج لقطات من الفيديو")
+    return out
+}
+
+private fun ccAttAudio(ctx: Context, uri: Uri, label: String, mime: String): List<CcAttach> {
+    val maxBytes = (3.5 * 1024 * 1024).toInt()
+    val bytes = ctx.contentResolver.openInputStream(uri)?.use { ins ->
+        val bos = ByteArrayOutputStream()
+        val buf = ByteArray(16384)
+        while (true) {
+            val n = ins.read(buf)
+            if (n <= 0) break
+            if (bos.size() + n > maxBytes) throw Exception("الملف الصوتي كبير، الحد الأقصى 3.5 ميجا")
+            bos.write(buf, 0, n)
+        }
+        bos.toByteArray()
+    } ?: throw Exception("تعذر قراءة الملف الصوتي")
+    if (bytes.isEmpty()) throw Exception("الملف الصوتي فارغ")
+    val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
+    return listOf(CcAttach(label, "audio", if (mime.isNotBlank()) mime else "audio/mpeg", b64))
+}
+
 internal fun ccAttPick(ctx: Context, uri: Uri, haveCount: Int, haveChars: Int, onOk: (List<CcAttach>) -> Unit) {
     val ui = Handler(Looper.getMainLooper())
     if (haveCount >= 4) {
