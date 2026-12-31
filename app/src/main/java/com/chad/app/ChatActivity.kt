@@ -567,6 +567,38 @@ private fun CcChatScreen(pal: CcPal, themeMode: String, onTheme: (String) -> Uni
                         fontSize = 12.sp
                     )
                 }
+                                Text(
+                    "＋",
+                    color = Color.White,
+                    fontSize = 22.sp,
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .clickable {
+                            if (msgs.isNotEmpty()) ccUpsertSession(prefs, currentSessionId, msgs.toList())
+                            msgs.clear()
+                            attachments.clear()
+                            input = ""
+                            lastProvider = ""
+                            currentSessionId = System.currentTimeMillis().toString()
+                            prefs.edit().putString("current_session_id", currentSessionId).apply()
+                            ccSave(prefs, msgs)
+                            Toast.makeText(ctx, "محادثة جديدة", Toast.LENGTH_SHORT).show()
+                        }
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                )
+                Text(
+                    "☰",
+                    color = Color.White,
+                    fontSize = 20.sp,
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .clickable {
+                            if (msgs.isNotEmpty()) ccUpsertSession(prefs, currentSessionId, msgs.toList())
+                            sessions = ccLoadSessions(prefs)
+                            historyDialog = true
+                        }
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                )
                 Box {
                     Text(
                         "⋮",
