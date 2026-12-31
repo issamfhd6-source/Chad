@@ -755,10 +755,48 @@ private fun CcChatScreen(pal: CcPal, themeMode: String, onTheme: (String) -> Uni
             }
 
             // ===== شريط الإدخال =====
+                        if (attachMenu) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(pal.headA)
+                        .padding(horizontal = 10.dp, vertical = 14.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    listOf(
+                        Triple("🖼️", "صورة", "image/*"),
+                        Triple("🎬", "فيديو", "video/*"),
+                        Triple("🎙️", "صوت", "audio/*"),
+                        Triple("📄", "ملف", "*/*")
+                    ).forEach { item ->
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(horizontal = 4.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(pal.bot)
+                                .clickable {
+                                    attachMenu = false
+                                    picker.launch(item.third)
+                                }
+                                .padding(vertical = 12.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(item.first, fontSize = 24.sp)
+                            Text(item.second, color = pal.text, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                        }
+                    }
+                }
+            }
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.Bottom
             ) {
+                
                                 Box {
                     Box(
                         modifier = Modifier
