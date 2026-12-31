@@ -759,14 +759,22 @@ private fun CcChatScreen(pal: CcPal, themeMode: String, onTheme: (String) -> Uni
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.Bottom
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(46.dp)
-                        .clip(CircleShape)
-                        .background(pal.input)
-                        .clickable { picker.launch("*/*") },
-                    contentAlignment = Alignment.Center
-                ) { Text("📎", fontSize = 20.sp) }
+                                Box {
+                    Box(
+                        modifier = Modifier
+                            .size(46.dp)
+                            .clip(CircleShape)
+                            .background(pal.input)
+                            .clickable { attachMenu = true },
+                        contentAlignment = Alignment.Center
+                    ) { Text("＋", color = pal.accent, fontSize = 22.sp) }
+                    DropdownMenu(expanded = attachMenu, onDismissRequest = { attachMenu = false }) {
+                        DropdownMenuItem(text = { Text("🖼️ صورة") }, onClick = { attachMenu = false; picker.launch("image/*") })
+                        DropdownMenuItem(text = { Text("🎬 فيديو") }, onClick = { attachMenu = false; picker.launch("video/*") })
+                        DropdownMenuItem(text = { Text("🎙️ صوت") }, onClick = { attachMenu = false; picker.launch("audio/*") })
+                        DropdownMenuItem(text = { Text("📄 ملف أو مشروع") }, onClick = { attachMenu = false; picker.launch("*/*") })
+                    }
+                                }
                 Spacer(modifier = Modifier.width(6.dp))
                 Box(
                     modifier = Modifier
