@@ -1,0 +1,55 @@
+name: Archive or Restore Setup Workflows
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "disable = نقل ملفات setup-android-* إلى الأرشيف | restore = إرجاعها للتفعيل"
+        required: true
+        default: "disable"
+        type: choice
+        options:
+          - disable
+          - restore
+
+permissions:
+  contents: write
+
+jobs:
+  manage:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Archive or restore setup-android-*.yml
+        run: |
+          set -e
+          MODE="${{ github.event.inputs.mode }}"
+          SRC=".github/workflows"
+          DST=".github/workflows-disabled"
+          mkdir -p "$DST"
+          COUNT=0
+          if [ "$MODE" = "disable" ]; then
+            for f in "$SRC"/setup-android-*.yml; do
+              [ -f "$f" ] || continue
+              mv "$f" "$DST/"
+              COUNT=$((COUNT + 1))
+            done
+            echo "Archived $COUNT setup-android workflow(s) to $DST"
+          else
+            for f in "$DST"/setup-android-*.yml; do
+              [ -f "$f" ] || continue
+              mv "$f" "$SRC/"
+              COUNT=$((COUNT + 1))
+            done
+            echo "Restored $COUNT setup-android workflow(s) to $SRC"
+          fi
+          git config user.name "chad-bot"
+          git config user.email "bot@chad-avs.local"
+          git add -A "$SRC" "$DST"
+          if git diff --cached --quiet; then
+            echo "No changes to commit."
+          else
+            git commit -m "chore: ${MODE} setup-android-* workflows ($COUNT files)"
+            git push
+          fi
