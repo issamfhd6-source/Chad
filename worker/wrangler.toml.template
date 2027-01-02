@@ -1,0 +1,12 @@
+name = "chad-brain"
+main = "entry.js"
+compatibility_date = "2024-01-01"
+
+# استبدل PUT_YOUR_CHAD_KV_NAMESPACE_ID_HERE بالـ ID الحقيقي من Cloudflare KV
+kv_namespaces = [
+  { binding = "CHAD_KV", id = "PUT_YOUR_CHAD_KV_NAMESPACE_ID_HERE" }
+]
+
+# فحص يومي تلقائي الساعة 06:00 UTC لجلب الموديلات المجانية
+[triggers]
+crons = ["0 6 * * *"]
