@@ -4,7 +4,7 @@ compatibility_date = "2024-01-01"
 
 # استبدل PUT_YOUR_CHAD_KV_NAMESPACE_ID_HERE بالـ ID الحقيقي من Cloudflare KV
 kv_namespaces = [
-  { binding = "CHAD_KV", id = "PUT_YOUR_CHAD_KV_NAMESPACE_ID_HERE" }
+  { binding = "CHAD_KV", id = "8a8cb468955c4717ae26d77ab2d7f933" }
 ]
 
 # فحص يومي تلقائي الساعة 06:00 UTC لجلب الموديلات المجانية
